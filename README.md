@@ -6,6 +6,23 @@ the whole download. It also plays your own music, videos and ebooks.
 
 ## Run it
 
+### Get it (first time)
+
+With [Git](https://git-scm.com) installed (Windows: `winget install Git.Git`), open a terminal where
+you want the app and run:
+
+    git clone https://github.com/Jortboy3000/refactored-fishstick.git stream
+
+Then start it as below. Your library, progress and settings live in the `data` folder, which Git
+never touches, so updating is safe.
+
+### Update to the latest version
+
+Close the app, then double-click `update-windows.bat` (or `update-mac.command`), or run
+`git pull` and `npm install`. Start it again afterwards.
+
+### Start it
+
 Needs [Node.js](https://nodejs.org) 22 or newer (the LTS download), and ffmpeg for subtitles.
 
 **Easiest:** double-click `start-windows.bat` (Windows) or `start-mac.command` (Mac). The first
