@@ -1,0 +1,19 @@
+// Replace cover images that fail to load (common for radio logos) with the coloured placeholder
+document.addEventListener('error', function (e) {
+  var img = e.target
+  if (img.tagName !== 'IMG' || img.dataset.failed) return
+  img.dataset.failed = '1'
+  var box = img.closest('.art, .detail-art, .album-art')
+  if (box) {
+    var card = img.closest('.card')
+    var title = card ? (card.querySelector('.card-title') || {}).textContent : document.title.split(' · ')[0]
+    var ph = document.createElement('div')
+    ph.className = 'ph'
+    ph.style.setProperty('--h', String(Array.from(title || '').reduce(function (h, c) { return (h * 31 + c.charCodeAt(0)) >>> 0 }, 7) % 360))
+    var span = document.createElement('span'); span.textContent = title || ''
+    ph.appendChild(span)
+    img.replaceWith(ph)
+  } else {
+    img.style.display = 'none'
+  }
+}, true)

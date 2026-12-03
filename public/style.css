@@ -192,3 +192,24 @@ code { background: var(--bg3); padding: 1px 6px; border-radius: 4px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 20px 10px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------- discover */
+.discover-head { padding: 34px var(--pad) 8px; }
+.discover-head h1 { font-size: 2rem; }
+.discover-head > .muted { max-width: 640px; margin: 6px 0 18px; }
+.discover-search { display: flex; align-items: center; gap: 10px; max-width: 720px; background: var(--bg2); border: 1px solid var(--line); border-radius: 999px; padding: 6px 6px 6px 18px; }
+.discover-search input { flex: 1; margin: 0; border: 0; background: none; padding: 8px 0; font-size: 1.05rem; }
+.discover-search svg { color: var(--muted); }
+.discover-search button { border-radius: 999px; }
+.source-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0 6px; }
+.tab { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); color: #ccc; font-size: .88rem; font-weight: 600; white-space: nowrap; }
+.tab:hover { color: #fff; border-color: #555; }
+.tab.on { background: #fff; color: #000; border-color: #fff; }
+.discover-rows { margin-top: 20px; }
+.shelf-head .muted { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shelf-note { padding: 0 var(--pad); color: var(--muted); margin: 0; }
+.live-chip { background: rgba(229,9,20,.2); border-color: rgba(229,9,20,.5); color: #ff8a8f; }
+.art img { background: var(--bg3); }
+@media (max-width: 760px) { .shelf-head .muted { display: none; } .discover-search { border-radius: 14px; } }
+a.link { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 760px) { .source-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--pad)); margin-right: calc(-1 * var(--pad)); padding: 0 var(--pad); } .source-chips::-webkit-scrollbar { display: none; } .discover-head > .muted { font-size: .9rem; } }

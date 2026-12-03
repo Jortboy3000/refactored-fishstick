@@ -23,6 +23,32 @@ your home network can connect; anything from the internet is refused. The
 password is optional but recommended so not everyone on your Wi-Fi can use it.
 (On Windows PowerShell: `$env:HOST="0.0.0.0"; $env:PASSWORD="..."; npm start`.)
 
+## Discover: free online libraries
+
+The **Discover** tab searches these open sources live, all at once or one at a
+time. Anything can be played instantly or added to your library:
+
+| Source | What's there |
+|---|---|
+| Archive films | Feature films, cartoons, sci-fi/horror, noir from the Internet Archive |
+| Archive TV & video | Classic TV, documentaries, Prelinger films, newsreels |
+| PeerTube | Videos from hundreds of independent PeerTube servers |
+| Archive music & concerts | Live concerts, 78rpm records, netlabel albums |
+| Live radio | 50,000+ internet radio stations (Radio Browser) |
+| Podcasts | The Apple Podcasts directory; episodes come from each show's feed |
+| LibriVox audiobooks | Free public-domain audiobooks |
+| Project Gutenberg | 75,000+ classic ebooks (uses the Archive's copy if Gutenberg is down) |
+| Archive books | Millions of EPUB books from the Internet Archive |
+| Openverse | Creative Commons music and sounds (may refuse anonymous use at busy times) |
+
+Online files are passed through this app to your player, so seeking works and
+your phone or TV never talks to those sites directly. Nothing is downloaded
+except what you watch. Things you play show up in **Continue**; use **Add to
+library** to keep them on your shelves. No accounts or API keys are needed.
+
+The Internet Archive lets anyone upload, so a few items there may not be
+properly licensed. Each item page links to its source page.
+
 ## Adding things
 
 Go to **Add**:
@@ -81,5 +107,6 @@ a file.
 
 ## Files
 
-- `server.js`: the whole server (library, importing, your files, streaming, login)
+- `server.js`: the server (library, importing, your files, streaming, Discover, login)
+- `sources.js`: the online sources used by Discover; add your own here
 - `public/`: the dark theme stylesheet, video/audio player, album player and EPUB reader
