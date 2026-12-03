@@ -1,0 +1,904 @@
+// Torrent Stream: a personal media app. Streams video, audio and books from
+// torrents and from your own files. By default it only listens on this
+// computer; set HOST=0.0.0.0 to use it from other devices on your home network.
+import express from 'express'
+import multer from 'multer'
+import WebTorrent from 'webtorrent'
+import { XMLParser } from 'fast-xml-parser'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url))
+const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
+const CACHE = path.join(DATA, 'cache')
+const TORRENTS = path.join(DATA, 'torrents')
+const UPLOADS = path.join(DATA, 'uploads')
+const CATALOG = path.join(DATA, 'catalog.json')
+const FOLDERS = path.join(DATA, 'folders.json')
+const PORT = Number(process.env.PORT) || 8090
+const HOST = process.env.HOST || '127.0.0.1'
+const PASSWORD = process.env.PASSWORD || ''
+for (const d of [DATA, CACHE, TORRENTS, UPLOADS]) fs.mkdirSync(d, { recursive: true })
+
+// ------------------------------------------------------------------ storage
+const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return fallback } }
+let catalog = readJson(CATALOG, [])
+let folders = readJson(FOLDERS, [])
+const save = () => fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2))
+const PROGRESS = path.join(DATA, 'progress.json')
+let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
+let progressTimer
+const saveProgress = () => { clearTimeout(progressTimer); progressTimer = setTimeout(() => fs.writeFileSync(PROGRESS, JSON.stringify(progress)), 500) }
+const saveFolders = () => fs.writeFileSync(FOLDERS, JSON.stringify(folders, null, 2))
+const find = id => catalog.find(i => i.id === id)
+const newId = () => crypto.randomBytes(6).toString('hex')
+const TYPES = ['video', 'audio', 'book', 'other']
+
+// Item shapes:
+//   torrent: { origin:'torrent', source }           source = magnet / .torrent URL / local .torrent path
+//   folder:  { origin:'folder', dir, files[], key }  files relative to dir; your files are never deleted
+//   upload:  { origin:'upload', dir, files[] }       stored in data/uploads/<id>
+function addItem (fields) {
+  const item = {
+    id: newId(),
+    title: 'Untitled',
+    type: 'auto',
+    poster: '',
+    description: '',
+    added: Date.now(),
+    ...fields
+  }
+  item.title = String(item.title || 'Untitled').trim().slice(0, 200) || 'Untitled'
+  item.description = String(item.description || '').slice(0, 2000)
+  if (!/^https?:\/\//.test(item.poster || '')) item.poster = ''
+  if (item.type !== 'auto' && !TYPES.includes(item.type)) item.type = 'auto'
+  catalog.unshift(item)
+  save()
+  return item
+}
+
+// ------------------------------------------------------------------ file kinds
+const MIME = {
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg', mov: 'video/mp4',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav',
+  pdf: 'application/pdf', epub: 'application/epub+zip', txt: 'text/plain; charset=utf-8',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+  srt: 'text/plain; charset=utf-8', vtt: 'text/vtt'
+}
+const ext = name => path.extname(name).slice(1).toLowerCase()
+function kind (name) {
+  const e = ext(name)
+  if (['mp4', 'm4v', 'webm', 'mkv', 'ogv', 'mov'].includes(e)) return 'video'
+  if (['mp3', 'm4a', 'm4b', 'aac', 'ogg', 'opus', 'flac', 'wav'].includes(e)) return 'audio'
+  if (e === 'pdf') return 'pdf'
+  if (e === 'epub') return 'epub'
+  if (e === 'txt') return 'text'
+  if (['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(e)) return 'image'
+  if (['srt', 'vtt'].includes(e)) return 'subtitle'
+  return 'other'
+}
+const isMedia = name => ['video', 'audio', 'pdf', 'epub', 'text'].includes(kind(name))
+
+// Pick an item type from what's inside it (the kind with the most bytes wins)
+function guessType (files) {
+  const bytes = { video: 0, audio: 0, book: 0 }
+  for (const f of files) {
+    const k = kind(f.name)
+    if (k === 'video') bytes.video += f.length
+    else if (k === 'audio') bytes.audio += f.length
+    else if (k === 'pdf' || k === 'epub') bytes.book += f.length + 5e7 // books are small; give them a head start
+  }
+  // Plain .txt only counts when there's nothing else (video torrents often include a readme)
+  if (!bytes.video && !bytes.audio && !bytes.book && files.some(f => kind(f.name) === 'text')) return 'book'
+  const best = Object.entries(bytes).sort((a, b) => b[1] - a[1])[0]
+  return best[1] > 0 ? best[0] : 'other'
+}
+
+// ------------------------------------------------------------------ torrents
+const client = new WebTorrent()
+client.on('error', err => console.error('torrent client:', err.message))
+const active = new Map() // item id -> Promise<torrent>
+const loaded = new Map() // item id -> torrent, once metadata is in
+
+function getTorrent (item, timeoutMs = 90_000) {
+  if (active.has(item.id)) return active.get(item.id)
+  const p = new Promise((resolve, reject) => {
+    // deselect: nothing downloads until something is actually played
+    const t = client.add(item.source, { path: path.join(CACHE, item.id), deselect: true })
+    const timer = setTimeout(() => reject(new Error('Timed out finding peers for this torrent')), timeoutMs)
+    t.once('ready', () => {
+      clearTimeout(timer)
+      loaded.set(item.id, t)
+      let changed = false
+      if (!item.title || item.title === 'Untitled') { item.title = t.name; changed = true }
+      if (item.type === 'auto') { item.type = guessType(t.files); changed = true }
+      if (changed) save()
+      resolve(t)
+    })
+    t.once('error', err => { clearTimeout(timer); reject(err) })
+  })
+  p.catch(() => active.delete(item.id))
+  active.set(item.id, p)
+  return p
+}
+
+async function stopTorrent (id, clearCache) {
+  const p = active.get(id)
+  active.delete(id)
+  loaded.delete(id)
+  if (p) {
+    try { const t = await p; await new Promise(r => t.destroy({ destroyStore: false }, r)) } catch {}
+  }
+  if (clearCache) fs.rmSync(path.join(CACHE, id), { recursive: true, force: true })
+}
+
+// One interface for torrent files and files on disk
+async function getFiles (item) {
+  if (item.origin === 'torrent') {
+    const t = await getTorrent(item)
+    return t.files.map(f => ({ name: f.name, path: f.path, length: f.length, progress: f.progress, open: o => f.createReadStream(o) }))
+  }
+  return item.files.map(rel => {
+    const full = path.join(item.dir, rel)
+    let size = 0; let missing = false
+    try { size = fs.statSync(full).size } catch { missing = true }
+    return { name: path.basename(rel), path: rel, length: size, progress: 1, missing, open: o => fs.createReadStream(full, o) }
+  })
+}
+
+// ------------------------------------------------------------------ your own files
+const COVER_RE = /^(cover|folder|front|poster|album)\.(jpe?g|png|webp)$/i
+const SKIP_DIR = /^(\.|@eaDir$|\$RECYCLE\.BIN$|System Volume Information$|node_modules$)/
+
+function walk (dir, base = dir, out = [], limit = 5000) {
+  let entries = []
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return out }
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  for (const e of entries) {
+    if (out.length >= limit) break
+    if (e.name.startsWith('.')) continue
+    const full = path.join(dir, e.name)
+    if (e.isDirectory()) { if (!SKIP_DIR.test(e.name)) walk(full, base, out, limit) } else if (e.isFile() && kind(e.name) !== 'other') out.push(path.relative(base, full))
+  }
+  return out
+}
+
+// Each top-level subfolder becomes one item (an album, a series, a book);
+// each top-level media file becomes its own item.
+function scanFolder (root) {
+  let entries = []
+  try { entries = fs.readdirSync(root, { withFileTypes: true }) } catch { return { added: 0, updated: 0 } }
+  let added = 0; let updated = 0
+  for (const e of entries) {
+    if (e.name.startsWith('.') || SKIP_DIR.test(e.name)) continue
+    const full = path.join(root, e.name)
+    let dir, files, title
+    if (e.isDirectory()) {
+      dir = full; files = walk(full); title = e.name
+    } else if (e.isFile() && isMedia(e.name)) {
+      dir = root; files = [e.name]; title = path.basename(e.name, path.extname(e.name))
+    } else continue
+    if (!files.some(isMedia)) continue
+    const cover = files.find(f => COVER_RE.test(path.basename(f))) || files.find(f => kind(f) === 'image' && !f.includes(path.sep)) || ''
+    const sized = files.map(f => { let length = 0; try { length = fs.statSync(path.join(dir, f)).size } catch {} return { name: f, length } })
+    const existing = catalog.find(i => i.origin === 'folder' && i.key === full)
+    if (existing) {
+      existing.files = files; existing.coverFile = cover; updated++
+    } else {
+      addItem({ origin: 'folder', key: full, dir, files, coverFile: cover, title: title.replace(/[._]+/g, ' '), type: guessType(sized), folder: root })
+      added++
+    }
+  }
+  save()
+  return { added, updated }
+}
+
+// ------------------------------------------------------------------ importing from a URL
+const isMagnet = s => /^magnet:\?xt=urn:btih:[a-z0-9]{32,40}/i.test(s)
+const validSource = s => isMagnet(s) || /^https?:\/\/\S+$/i.test(s)
+const infoHash = s => (/urn:btih:([a-z0-9]{32,40})/i.exec(s)?.[1] || '').toLowerCase()
+const knownSources = () => new Set(catalog.filter(i => i.origin === 'torrent').map(i => infoHash(i.source) || i.source))
+const magnetName = s => { try { return new URLSearchParams(s.slice(s.indexOf('?') + 1)).get('dn') || '' } catch { return '' } }
+const decodeEntities = s => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n))
+const stripTags = s => decodeEntities(String(s || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+
+async function fetchText (url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { 'User-Agent': 'Mozilla/5.0 (personal media app)' } })
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+  const len = Number(r.headers.get('content-length') || 0)
+  if (len > 10e6) throw new Error('page is too large')
+  return { text: (await r.text()).slice(0, 10e6), type: r.headers.get('content-type') || '', url: r.url }
+}
+
+// Returns [{ source, title, description }]
+function torrentsFromFeed (xml) {
+  const doc = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@' }).parse(xml)
+  let entries = doc?.rss?.channel?.item ?? doc?.feed?.entry ?? []
+  if (!Array.isArray(entries)) entries = [entries]
+  const out = []
+  for (const e of entries) {
+    const enc = [].concat(e.enclosure ?? []).find(x => /bittorrent|\.torrent/i.test((x['@type'] || '') + (x['@url'] || '')))
+    const links = [].concat(e.link ?? []).map(l => (typeof l === 'string' ? l : l['@href'] || ''))
+    const source = enc?.['@url'] || links.find(isMagnet) || e['torrent']?.magnetURI || links.find(l => /\.torrent(\?|$)/i.test(l)) || ''
+    if (!validSource(source)) continue
+    const title = typeof e.title === 'string' ? e.title : e.title?.['#text']
+    out.push({ source, title: stripTags(title), description: stripTags(typeof e.description === 'string' ? e.description : '') })
+  }
+  return out
+}
+
+function linksFromHtml (html, baseUrl) {
+  const out = []
+  const re = /<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  let m
+  while ((m = re.exec(html))) {
+    let href = decodeEntities(m[1].trim())
+    if (!href.startsWith('magnet:')) { try { href = new URL(href, baseUrl).href } catch { continue } }
+    out.push({ href, text: stripTags(m[2]) })
+  }
+  // Bare magnet links that aren't inside an <a>
+  for (const mm of html.matchAll(/magnet:\?xt=urn:btih:[^"'\s<>]+/gi)) out.push({ href: decodeEntities(mm[0]), text: '' })
+  return out
+}
+
+function torrentsFromHtml (html, baseUrl) {
+  const pageTitle = stripTags(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '')
+  return linksFromHtml(html, baseUrl)
+    .filter(l => isMagnet(l.href) || /\.torrent$/i.test(new URL(l.href).pathname))
+    .map(l => ({ source: l.href, title: magnetName(l.href) || (l.text.length > 2 ? l.text : '') || pageTitle }))
+}
+
+// Import every torrent from a feed or web page. Optionally also visits up to
+// `follow` pages it links to on the same site and imports from those too.
+async function importFromUrl (url, { type = 'auto', follow = 0 } = {}) {
+  const seen = knownSources()
+  const found = []
+  const first = await fetchText(url)
+  const looksLikeFeed = /xml|rss|atom/i.test(first.type) || /^\s*(<\?xml|<rss|<feed)/i.test(first.text)
+  if (looksLikeFeed) {
+    found.push(...torrentsFromFeed(first.text))
+  } else {
+    found.push(...torrentsFromHtml(first.text, first.url))
+    if (follow > 0) {
+      const origin = new URL(first.url).origin
+      const pages = [...new Set(linksFromHtml(first.text, first.url)
+        .map(l => l.href.split('#')[0])
+        .filter(h => h.startsWith(origin) && h !== first.url && !/\.(torrent|jpe?g|png|gif|css|js|zip|pdf|mp4|mp3)(\?|$)/i.test(h)))].slice(0, follow)
+      // Visit linked pages a few at a time
+      for (let i = 0; i < pages.length; i += 3) {
+        const batch = await Promise.allSettled(pages.slice(i, i + 3).map(fetchText))
+        for (const r of batch) if (r.status === 'fulfilled') found.push(...torrentsFromHtml(r.value.text, r.value.url))
+      }
+    }
+  }
+  // The same link often appears more than once on a page; count each torrent once
+  const unique = [...new Map(found.map(f => [infoHash(f.source) || f.source, f])).values()]
+  let added = 0; let skipped = 0
+  for (const f of unique.slice(0, 2000)) {
+    const key = infoHash(f.source) || f.source
+    if (seen.has(key)) { skipped++; continue }
+    seen.add(key)
+    addItem({ origin: 'torrent', source: f.source, title: f.title || magnetName(f.source), description: f.description, type })
+    added++
+  }
+  return { added, skipped, found: unique.length }
+}
+
+// ------------------------------------------------------------------ html
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const fmtBytes = n => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++ } return `${n.toFixed(i ? 1 : 0)} ${u[i]}` }
+const fmtTime = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600); const m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0') }
+const cap = s => s[0].toUpperCase() + s.slice(1)
+const coverUrl = i => i.poster || (i.coverFile ? `/cover/${i.id}` : '')
+const originLabel = { torrent: 'Torrent', folder: 'Your files', upload: 'Uploaded' }
+const TYPE_LABEL = { video: 'Movies & TV', audio: 'Music', book: 'Books', other: 'Other', auto: 'Not opened yet' }
+const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 360
+
+const ICON = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
+  info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5v13L15 12zM17 5.5h2v13h-2z" fill="currentColor"/></svg>',
+  pulse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-5 4 10 2-5h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+}
+
+// Poster card. A coloured placeholder with the title is drawn when there's no cover.
+function card (i, { pct, sub, square } = {}) {
+  const cover = coverUrl(i)
+  const art = cover
+    ? `<img src="${esc(cover)}" alt="" loading="lazy">`
+    : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
+  return `<a class="card${square ? ' square' : ''}" href="/item/${i.id}">
+    <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}
+    ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
+    <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a>`
+}
+
+// Square covers only when the whole row is music/books, so rows stay even
+const allSquare = items => items.every(i => i.type === 'audio' || i.type === 'book')
+const row = (title, items, more, opts = () => ({})) => items.length
+  ? `<section class="shelf"><div class="shelf-head"><h2>${esc(title)}</h2>${more ? `<a href="${more}">See all</a>` : ''}</div>
+     <div class="rail">${items.map(i => card(i, { square: allSquare(items), ...opts(i) })).join('')}</div></section>`
+  : ''
+
+const page = (title, body, { refresh, scripts = [], bare = false, nav = '', cls = '' } = {}) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><meta name="csrf" content="${csrf}">
+<title>${esc(title)} · Stream</title>${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}
+<link rel="stylesheet" href="/static/style.css"></head><body class="${cls}">
+${bare ? '' : `<header class="topbar"><a class="brand" href="/"><b>▶</b> Stream</a>
+<nav class="links">${[['', 'Home'], ['video', 'Movies & TV'], ['audio', 'Music'], ['book', 'Books']].map(([t, l]) =>
+    `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>
+<form class="find" action="/" method="get">${ICON.search}<input name="q" placeholder="Search" aria-label="Search your library"></form>
+<a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
+<a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
+${PASSWORD ? `<form method="post" action="/logout" class="inline">${csrfField}<button class="ghost small">Log out</button></form>` : ''}</header>`}
+<main>${body}</main>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
+
+const csrf = crypto.randomBytes(16).toString('hex') // one token per server run; blocks cross-site form posts
+const csrfField = `<input type="hidden" name="csrf" value="${csrf}">`
+const typeOptions = sel => ['auto', ...TYPES].map(t => `<option value="${t}"${t === sel ? ' selected' : ''}>${t === 'auto' ? 'Detect automatically' : cap(t)}</option>`).join('')
+const errorPage = (msg, back = '/add') => page('Error', `<div class="narrow-page"><p class="error">${esc(msg)}</p><p><a href="${back}">← Back</a></p></div>`)
+
+// ------------------------------------------------------------------ app + access control
+const app = express()
+app.disable('x-powered-by')
+app.set('trust proxy', false)
+
+// Only devices on this computer or your home network may connect.
+function isPrivate (ip = '') {
+  ip = ip.replace(/^::ffff:/, '')
+  return ip === '::1' || /^127\./.test(ip) || /^10\./.test(ip) || /^192\.168\./.test(ip) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^169\.254\./.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)
+}
+app.use((req, res, next) => (isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')))
+
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'self'; form-action 'self'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer'
+  })
+  next()
+})
+app.use('/static', express.static(path.join(ROOT, 'public')))
+app.use(express.urlencoded({ extended: false, limit: '512kb' }))
+
+// Optional password (set PASSWORD=...). Sessions last until the server restarts.
+const sessions = new Set()
+const loginFails = new Map()
+const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p.length === 2))
+const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest())
+
+app.get('/login', (req, res) => res.send(page('Log in', `<div class="login"><div class="brand big"><b>▶</b> Stream</div>
+  <form method="post" action="/login" class="panel"><label>Password<input type="password" name="password" autofocus></label><button class="primary wide">Log in</button></form></div>`, { bare: true, cls: 'center' })))
+app.post('/login', (req, res) => {
+  const ip = req.socket.remoteAddress
+  const fails = (loginFails.get(ip) || []).filter(t => Date.now() - t < 5 * 60_000)
+  if (fails.length >= 5) return res.status(429).send(errorPage('Too many tries. Wait 5 minutes.', '/login'))
+  if (!PASSWORD || !sameSecret(String(req.body.password || ''), PASSWORD)) {
+    loginFails.set(ip, [...fails, Date.now()])
+    return res.status(401).send(errorPage('Wrong password.', '/login'))
+  }
+  const token = crypto.randomBytes(24).toString('hex')
+  sessions.add(token)
+  res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
+})
+app.use((req, res, next) => {
+  if (!PASSWORD || sessions.has(cookie(req).ts_session)) return next()
+  if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
+  res.status(401).end()
+})
+app.use('/vendor/epub.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/epubjs/dist/epub.min.js')))
+app.use('/vendor/jszip.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/jszip/dist/jszip.min.js')))
+
+const checkCsrf = (req, res, next) => (req.body?.csrf === csrf ? next() : res.status(403).send(page('Error', '<p>Form expired. Go back and reload the page.</p>')))
+
+app.post('/logout', checkCsrf, (req, res) => {
+  sessions.delete(cookie(req).ts_session)
+  res.set('Set-Cookie', 'ts_session=; Max-Age=0; Path=/').redirect('/login')
+})
+
+// ------------------------------------------------------------------ library
+const filePct = p => (p && p.dur ? Math.min(p.pos / p.dur, 1) : p?.pct ?? 0)
+function continueItems () {
+  return Object.entries(progress)
+    .map(([id, p]) => ({ item: find(id), p, f: p.files?.[p.idx] }))
+    .filter(x => x.item && x.f && filePct(x.f) < 0.95)
+    .sort((a, b) => b.p.at - a.p.at)
+}
+
+app.get('/', (req, res) => {
+  const q = (req.query.q || '').toString().trim()
+  const type = TYPES.includes(req.query.type) ? req.query.type : ''
+
+  if (!catalog.length) {
+    return res.send(page('Home', `<div class="empty-hero"><h1>Your library is empty</h1>
+      <p>Add a folder of your own music, videos or books, or import torrents from a page or feed.</p>
+      <a class="btn primary" href="/add">${ICON.plus} Add something</a></div>`, { nav: 'home' }))
+  }
+
+  // Search results or one category: a grid
+  if (q || type) {
+    const needle = q.toLowerCase()
+    const items = catalog.filter(i => (!type || i.type === type) && (!needle || (i.title + ' ' + i.description).toLowerCase().includes(needle)))
+    const heading = q ? `Results for “${esc(q)}”` : esc(TYPE_LABEL[type])
+    return res.send(page(q ? 'Search' : TYPE_LABEL[type], `<div class="browse"><h1>${heading}</h1><p class="muted">${items.length} item${items.length === 1 ? '' : 's'}</p>
+      ${items.length ? `<div class="grid">${items.slice(0, 1000).map(i => card(i, { square: allSquare(items) })).join('')}</div>` : '<p class="empty">Nothing here yet.</p>'}
+      ${items.length > 1000 ? '<p class="muted">Showing the first 1000. Search to narrow it down.</p>' : ''}</div>`, { nav: type || '' }))
+  }
+
+  // Home: hero + rows
+  const cont = continueItems()
+  const recent = [...catalog].sort((a, b) => b.added - a.added)
+  const heroPick = cont.find(c => coverUrl(c.item))?.item || recent.find(coverUrl) || cont[0]?.item || recent[0]
+  const heroCont = cont.find(c => c.item === heroPick)
+  const cover = coverUrl(heroPick)
+  const hero = `<section class="hero" style="--h:${hue(heroPick.title)}">
+    ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
+    <div class="hero-body">${cover ? `<img class="hero-poster" src="${esc(cover)}" alt="">` : ''}
+      <div><p class="kicker">${heroCont ? 'Continue' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
+      <p class="meta">${esc(TYPE_LABEL[heroPick.type])} · ${originLabel[heroPick.origin]}</p>
+      ${heroPick.description ? `<p class="desc">${esc(heroPick.description)}</p>` : ''}
+      <div class="btns"><a class="btn primary" href="/item/${heroPick.id}/start">${ICON.play} ${heroCont ? 'Resume' : 'Play'}</a>
+      <a class="btn" href="/item/${heroPick.id}">${ICON.info} More info</a></div></div></div></section>`
+
+  const byType = t => recent.filter(i => i.type === t).slice(0, 30)
+  const contSub = c => {
+    const f = c.f
+    return f.dur ? `${fmtTime(f.dur - f.pos)} left` : f.pct ? `${Math.round(f.pct * 100)}% read` : ''
+  }
+  const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
+  res.send(page('Home', hero + `<div class="rows">
+    ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
+    ${row('Recently added', recent.slice(0, 20), null)}
+    ${row('Movies & TV', byType('video'), '/?type=video')}
+    ${row('Music', byType('audio'), '/?type=audio')}
+    ${row('Books', byType('book'), '/?type=book')}
+    ${row('Not opened yet', pending, null, () => ({ sub: 'Type is detected when opened' }))}
+    ${row('Other', byType('other'), '/?type=other')}</div>`, { nav: 'home', cls: 'has-hero' }))
+})
+
+// ------------------------------------------------------------------ adding
+app.get('/add', (req, res) => {
+  const folderRows = folders.map(f => `<li><span>${esc(f)}</span><span class="row-actions">
+    <form method="post" action="/folders/rescan" class="inline">${csrfField}<input type="hidden" name="path" value="${esc(f)}"><button class="ghost small">Rescan</button></form>
+    <form method="post" action="/folders/remove" class="inline">${csrfField}<input type="hidden" name="path" value="${esc(f)}"><button class="ghost small danger">Remove</button></form></span></li>`).join('')
+  res.send(page('Add', `<div class="narrow-page"><h1>Add to library</h1>
+
+  <section class="panel"><h2>Import from a website or feed</h2>
+  <p class="hint">Paste the address of any web page or RSS/Atom feed. Every magnet link and .torrent link on it is added. Ones you already have are skipped.</p>
+  <form method="post" action="/import">${csrfField}
+    <label>Page or feed URL<input name="url" placeholder="https://…" required></label>
+    <div class="row"><label>Also check linked pages on the same site
+      <select name="follow"><option value="0">No, just this page</option><option value="10">Up to 10 pages</option><option value="50">Up to 50 pages</option><option value="200">Up to 200 pages</option></select></label>
+    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
+    <button>Import</button></form></section>
+
+  <section class="panel"><h2>Your own files</h2>
+  <p class="hint">Add a folder on this computer (music, videos, ebooks). Each subfolder becomes one item, like an album or a series; loose files become their own items. Files play straight from disk and are never changed or deleted.</p>
+  <form method="post" action="/folders/add">${csrfField}
+    <label>Folder path<input name="path" placeholder="${esc(path.join(os.homedir(), 'Music'))}" required></label>
+    <button>Add folder</button></form>
+  ${folderRows ? `<ul class="files">${folderRows}</ul>` : ''}
+  <h3>Or upload files</h3>
+  <form method="post" action="/upload" enctype="multipart/form-data">${csrfField}
+    <label>Files<input type="file" name="files" multiple required></label>
+    <div class="row"><label>Title <small>(optional)</small><input name="title"></label>
+    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
+    <button>Upload</button></form></section>
+
+  <section class="panel"><h2>One torrent</h2>
+  <form method="post" action="/add" enctype="multipart/form-data">${csrfField}
+    <label>Magnet link or .torrent URL<input name="source" placeholder="magnet:?xt=urn:btih:…"></label>
+    <label>…or upload a .torrent file<input type="file" name="torrent" accept=".torrent"></label>
+    <div class="row"><label>Title <small>(optional)</small><input name="title"></label>
+    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
+    <label>Poster / cover image URL <small>(optional)</small><input name="poster" placeholder="https://…"></label>
+    <label>Description <small>(optional)</small><textarea name="description" rows="3"></textarea></label>
+    <button>Add</button></form></section>
+
+  <section class="panel"><h2>Many torrents at once</h2>
+  <form method="post" action="/bulk">${csrfField}
+    <label>One magnet link or .torrent URL per line<textarea name="lines" rows="6"></textarea></label>
+    <label>Type<select name="type">${typeOptions('auto')}</select></label>
+    <button>Add all</button></form></section></div>`, { nav: 'add' }))
+})
+
+const torrentUpload = multer({ dest: TORRENTS, limits: { fileSize: 5 * 1024 * 1024 } })
+const withUpload = mw => (req, res, next) => mw(req, res, err => (err ? res.status(400).send(errorPage(err.message)) : next()))
+
+app.post('/add', withUpload(torrentUpload.single('torrent')), checkCsrf, (req, res) => {
+  let source = (req.body.source || '').trim()
+  if (req.file) {
+    source = req.file.path + '.torrent'
+    fs.renameSync(req.file.path, source)
+  } else if (!validSource(source)) {
+    return res.status(400).send(errorPage('Give a magnet link, a .torrent URL, or upload a .torrent file.'))
+  }
+  const item = addItem({ origin: 'torrent', source, title: req.body.title || magnetName(source), type: req.body.type, poster: req.body.poster, description: req.body.description })
+  res.redirect(`/item/${item.id}`)
+})
+
+app.post('/bulk', checkCsrf, (req, res) => {
+  const seen = knownSources()
+  for (const source of (req.body.lines || '').split(/\r?\n/).map(s => s.trim()).filter(validSource).slice(0, 2000)) {
+    const key = infoHash(source) || source
+    if (seen.has(key)) continue
+    seen.add(key)
+    addItem({ origin: 'torrent', source, title: magnetName(source), type: req.body.type })
+  }
+  res.redirect('/')
+})
+
+app.post('/import', checkCsrf, async (req, res) => {
+  const url = (req.body.url || '').trim()
+  if (!/^https?:\/\//i.test(url)) return res.status(400).send(errorPage('The address must start with http:// or https://'))
+  try {
+    const follow = Math.min(Math.max(Number(req.body.follow) || 0, 0), 200)
+    const r = await importFromUrl(url, { type: req.body.type, follow })
+    res.send(page('Imported', `<div class="narrow-page"><h1>Import finished</h1>
+      <p>Found ${r.found} torrent link(s). Added <strong>${r.added}</strong>${r.skipped ? `, skipped ${r.skipped} you already had` : ''}.</p>
+      ${r.found === 0 ? '<p class="hint">No magnet or .torrent links were found. If the site builds its pages with JavaScript, try its RSS feed instead.</p>' : ''}
+      <p><a href="/">Go to library</a> · <a href="/add">Import more</a></p></div>`))
+  } catch (err) {
+    res.status(400).send(errorPage(`Couldn't read that address: ${err.message}`))
+  }
+})
+
+app.post('/folders/add', checkCsrf, (req, res) => {
+  const dir = path.resolve((req.body.path || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()))
+  let ok = false
+  try { ok = fs.statSync(dir).isDirectory() } catch {}
+  if (!ok) return res.status(400).send(errorPage(`Can't find a folder at ${dir}`))
+  if (!folders.includes(dir)) { folders.push(dir); saveFolders() }
+  const r = scanFolder(dir)
+  res.send(page('Folder added', `<div class="narrow-page"><p>Added ${r.added} item(s) from <code>${esc(dir)}</code>${r.updated ? ` and refreshed ${r.updated}` : ''}.</p><p><a href="/">Go to library</a> · <a href="/add">Back</a></p></div>`))
+})
+
+app.post('/folders/rescan', checkCsrf, (req, res) => {
+  if (!folders.includes(req.body.path)) return res.redirect('/add')
+  const r = scanFolder(req.body.path)
+  res.send(page('Rescanned', `<div class="narrow-page"><p>Added ${r.added} new item(s), refreshed ${r.updated}.</p><p><a href="/">Go to library</a> · <a href="/add">Back</a></p></div>`))
+})
+
+app.post('/folders/remove', checkCsrf, (req, res) => {
+  // Removes the folder's items from the library only. Your files stay where they are.
+  folders = folders.filter(f => f !== req.body.path)
+  catalog = catalog.filter(i => !(i.origin === 'folder' && i.folder === req.body.path))
+  saveFolders(); save()
+  res.redirect('/add')
+})
+
+const uploadStore = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      req.uploadId ??= newId()
+      const dir = path.join(UPLOADS, req.uploadId)
+      fs.mkdirSync(dir, { recursive: true })
+      cb(null, dir)
+    },
+    filename: (req, file, cb) => cb(null, path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8')).replace(/[\\/:*?"<>|\0]/g, '_') || 'file')
+  }),
+  limits: { files: 2000 }
+})
+
+app.post('/upload', withUpload(uploadStore.array('files')), checkCsrf, (req, res) => {
+  if (!req.files?.length) return res.status(400).send(errorPage('Choose at least one file.'))
+  const dir = path.join(UPLOADS, req.uploadId)
+  const files = req.files.map(f => f.filename).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const type = TYPES.includes(req.body.type) ? req.body.type : guessType(req.files.map(f => ({ name: f.filename, length: f.size })))
+  const cover = files.find(f => COVER_RE.test(f)) || files.find(f => kind(f) === 'image') || ''
+  const title = req.body.title || (files.length === 1 ? path.basename(files[0], path.extname(files[0])) : 'Upload ' + new Date().toLocaleDateString())
+  const item = addItem({ id: req.uploadId, origin: 'upload', dir, files, coverFile: cover, title, type })
+  res.redirect(`/item/${item.id}`)
+})
+
+// ------------------------------------------------------------------ viewing
+function stats (t) {
+  if (!t) return ''
+  return `<span class="chip">${t.numPeers} peer${t.numPeers === 1 ? '' : 's'}</span><span class="chip">↓ ${fmtBytes(t.downloadSpeed)}/s</span><span class="chip">↑ ${fmtBytes(t.uploadSpeed)}/s</span>`
+}
+
+const niceName = p => path.basename(p, path.extname(p)).replace(/[._]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]?\s+(?=\S)/, '').trim() || path.basename(p)
+const byPath = (a, b) => a.f.path.localeCompare(b.f.path, undefined, { numeric: true })
+const indexed = files => files.map((f, idx) => ({ f, idx, k: kind(f.name) }))
+const playable = r => ['video', 'audio', 'pdf', 'epub', 'text'].includes(r.k) && !r.f.missing
+
+// Where "Play" should go: resume, play-all for albums, or the main file
+function startTarget (item, files) {
+  const p = progress[item.id]
+  if (p && files[p.idx] && filePct(p.files?.[p.idx]) < 0.95) return `/item/${item.id}/view/${p.idx}`
+  const rows = indexed(files).filter(playable)
+  const audio = rows.filter(r => r.k === 'audio')
+  if (audio.length > 1 && !rows.some(r => r.k === 'video')) return `/item/${item.id}/play`
+  // Next unfinished episode if some are done, else the first one
+  const order = { video: 0, audio: 1, epub: 2, pdf: 3, text: 4 }
+  const main = rows.sort((a, b) => order[a.k] - order[b.k] || byPath(a, b))
+  const pick = main.find(r => r.k === main[0]?.k && filePct(p?.files?.[r.idx]) < 0.95) || main[0]
+  return pick ? `/item/${item.id}/view/${pick.idx}` : `/item/${item.id}`
+}
+
+function itemHero (item, inner) {
+  const cover = coverUrl(item)
+  return `<section class="detail" style="--h:${hue(item.title)}">
+    ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
+    <div class="detail-body"><div class="detail-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
+    <div class="detail-info"><h1>${esc(item.title)}</h1>${inner}</div></div></section>`
+}
+
+app.get('/item/:id', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.status(404).send(errorPage('That item isn’t in your library.', '/'))
+  const isTorrent = item.origin === 'torrent'
+  const actions = `<div class="item-actions">
+    ${isTorrent ? `<form method="post" action="/item/${item.id}/stop">${csrfField}<button class="ghost small">Stop &amp; clear cache</button></form>` : ''}
+    <form method="post" action="/item/${item.id}/delete">${csrfField}<button class="ghost small danger">${item.origin === 'upload' ? 'Delete upload' : 'Remove from library'}</button></form>
+    ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
+  const chips = extra => `<div class="chips"><span class="chip">${esc(TYPE_LABEL[item.type])}</span><span class="chip">${originLabel[item.origin]}</span>${extra}</div>`
+  const desc = item.description ? `<p class="desc">${esc(item.description)}</p>` : ''
+
+  if (isTorrent) {
+    // Don't block the page on metadata: show a waiting page that refreshes itself.
+    const p = getTorrent(item)
+    const ready = await Promise.race([p.then(() => true, () => 'err'), new Promise(r => setTimeout(() => r(false), 4000))])
+    if (ready === 'err') {
+      const msg = await p.catch(e => e.message)
+      return res.send(page(item.title, itemHero(item, `${chips('')}${desc}<p class="error">Couldn’t load this torrent: ${esc(msg)}</p>
+        <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${actions}`)))
+    }
+    if (!ready) {
+      return res.send(page(item.title, itemHero(item, `${chips('')}${desc}<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${actions}`), { refresh: 3 }))
+    }
+  }
+
+  const files = await getFiles(item)
+  const prog = progress[item.id]
+  const rows = indexed(files).filter(r => playable(r) || (r.k === 'other' && !r.f.missing)).sort((a, b) => (a.k === 'other') - (b.k === 'other') || byPath(a, b))
+  const total = files.reduce((n, f) => n + f.length, 0)
+  const media = rows.filter(playable)
+  const label = media.every(r => r.k === 'audio') ? 'Tracks' : media.every(r => r.k === 'video') ? (media.length > 1 ? 'Episodes' : 'File') : 'Files'
+  const resuming = prog && files[prog.idx] && filePct(prog.files?.[prog.idx]) < 0.95
+  const audioCount = media.filter(r => r.k === 'audio').length
+
+  const list = rows.map(({ f, idx, k }, n) => {
+    const fp = prog?.files?.[idx]
+    const pct = filePct(fp)
+    const name = niceName(f.path)
+    const folder = path.dirname(f.path) !== '.' ? `<span class="muted small">${esc(path.dirname(f.path))}</span>` : ''
+    return `<li${prog?.idx === idx ? ' class="current"' : ''}><a href="/item/${item.id}/view/${idx}">
+      <span class="num">${pct >= 0.95 ? '✓' : n + 1}</span>
+      <span class="ep"><span class="ep-title">${esc(name)}</span>${folder}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span>
+      <span class="muted small">${k === 'other' ? 'download · ' : ''}${fmtBytes(f.length)}${isTorrent && f.progress > 0 ? ` · ${Math.round(f.progress * 100)}% cached` : ''}</span></a></li>`
+  }).join('')
+
+  const resumeLabel = resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : 'Play'
+  res.send(page(item.title, itemHero(item, `${chips(`<span class="chip">${files.length} file${files.length === 1 ? '' : 's'}</span><span class="chip">${fmtBytes(total)}</span>${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
+    ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}</div>`) +
+    `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${actions}</div>`))
+})
+
+app.get('/item/:id/start', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.redirect('/')
+  if (item.origin === 'torrent' && !loaded.has(item.id)) {
+    getTorrent(item).catch(() => {})
+    return res.redirect(`/item/${item.id}`) // still fetching the file list
+  }
+  try { res.redirect(startTarget(item, await getFiles(item))) } catch { res.redirect(`/item/${item.id}`) }
+})
+
+// Save where you are (shared across all your devices)
+app.post('/api/progress', express.json({ limit: '4kb' }), (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const { id, idx, pos, dur, cfi, pct } = req.body || {}
+  if (!find(id) || !Number.isInteger(idx) || idx < 0) return res.sendStatus(400)
+  const entry = {}
+  if (Number.isFinite(pos) && Number.isFinite(dur) && dur > 0) { entry.pos = Math.max(0, pos); entry.dur = dur }
+  if (typeof cfi === 'string' && cfi.length < 500) entry.cfi = cfi
+  if (Number.isFinite(pct)) entry.pct = Math.min(Math.max(pct, 0), 1)
+  const prev = progress[id] || { files: {} }
+  progress[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } }
+  saveProgress()
+  res.sendStatus(204)
+})
+
+function markOpened (item, idx) {
+  const prev = progress[item.id] || { files: {} }
+  progress[item.id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { pct: 0.01, ...prev.files[idx] } } }
+  saveProgress()
+}
+
+// Play every audio file in order (albums, audiobooks)
+app.get('/item/:id/play', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.redirect('/')
+  let files
+  try { files = await getFiles(item) } catch { return res.redirect(`/item/${item.id}`) }
+  const tracks = indexed(files).filter(r => r.k === 'audio' && !r.f.missing).sort(byPath)
+  if (!tracks.length) return res.redirect(`/item/${item.id}`)
+  const cover = coverUrl(item)
+  res.send(page(item.title, `<section class="album" style="--h:${hue(item.title)}">
+    ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
+    <div class="album-body"><div class="album-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
+    <div class="album-side"><a class="back" href="/item/${item.id}">${ICON.back} ${esc(item.title)}</a>
+    <p class="kicker">Now playing</p><h1 id="now">${esc(item.title)}</h1>
+    <audio id="playlist-player" controls autoplay data-id="${item.id}"></audio>
+    <ol class="eps playlist">${tracks.map(({ f, idx }, n) => `<li><a href="/stream/${item.id}/${idx}" data-src="/stream/${item.id}/${idx}" data-idx="${idx}">
+      <span class="num">${n + 1}</span><span class="ep"><span class="ep-title">${esc(niceName(f.path))}</span></span></a></li>`).join('')}</ol>
+    </div></div></section>`, { scripts: ['/static/progress.js', '/static/playlist.js'] }))
+})
+
+app.get('/item/:id/view/:idx', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.redirect('/')
+  let files
+  try { files = await getFiles(item) } catch { return res.redirect(`/item/${item.id}`) }
+  const idx = Number(req.params.idx)
+  const f = files[idx]
+  if (!f) return res.redirect(`/item/${item.id}`)
+  const src = `/stream/${item.id}/${idx}`
+  const k = kind(f.name)
+  const fp = progress[item.id]?.files?.[idx] || {}
+  const name = niceName(f.name)
+  const bar = extra => `<div class="player-bar"><a class="back" href="/item/${item.id}">${ICON.back}<span>${esc(item.title)}</span></a>
+    <div class="player-title">${esc(name)}</div>${extra || '<span></span>'}</div>`
+
+  if (k === 'video' || k === 'audio') {
+    // Subtitles: .srt/.vtt files named like this one, or all of them if none match
+    const base = path.basename(f.name, path.extname(f.name)).toLowerCase()
+    const subs = files.map((s, i) => ({ s, i })).filter(({ s }) => kind(s.name) === 'subtitle')
+    const matching = subs.filter(({ s }) => s.name.toLowerCase().startsWith(base))
+    const tracks = (matching.length ? matching : subs).slice(0, 20)
+      .map(({ s, i }, n) => `<track kind="subtitles" src="/subs/${item.id}/${i}" label="${esc(path.basename(s.name))}"${n === 0 ? ' default' : ''}>`).join('')
+    // Next file of the same kind, for "next episode"
+    const same = indexed(files).filter(r => r.k === k && !r.f.missing).sort(byPath)
+    const next = same[same.findIndex(r => r.idx === idx) + 1]
+    const nextBtn = next ? `<a class="btn small" id="next-link" href="/item/${item.id}/view/${next.idx}">${ICON.next} Next</a>` : ''
+    const start = fp.dur && fp.pos / fp.dur < 0.95 ? fp.pos : 0
+    const attrs = `id="player" controls autoplay preload="auto" src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${start}"${next ? ` data-next="/item/${item.id}/view/${next.idx}" data-next-title="${esc(path.basename(next.f.name, path.extname(next.f.name)))}"` : ''}`
+    const note = [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
+      ext(f.name) === 'mkv' ? 'MKV only plays if your browser supports the codecs inside (H.264/AAC usually work).' : ''].filter(Boolean).join(' ')
+    const body = k === 'video'
+      ? `<div class="stage"><video ${attrs}>${tracks}</video><div id="upnext" class="upnext" hidden></div></div>`
+      : `<div class="stage audio-stage"><div class="album-art">${coverUrl(item) ? `<img src="${esc(coverUrl(item))}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(name)}</span></div>`}</div>
+         <audio ${attrs}>${tracks}</audio><div id="upnext" class="upnext" hidden></div></div>`
+    return res.send(page(name, bar(nextBtn) + body + (note ? `<p class="player-note">${note}</p>` : ''),
+      { bare: true, cls: 'theater', scripts: ['/static/progress.js', '/static/player.js'] }))
+  }
+
+  markOpened(item, idx)
+  if (k === 'pdf' || k === 'text') return res.send(page(name, bar() + `<iframe class="doc" src="${src}"></iframe>`, { bare: true, cls: 'theater' }))
+  if (k === 'image') return res.send(page(name, bar() + `<div class="stage"><img class="doc-img" src="${src}" alt=""></div>`, { bare: true, cls: 'theater' }))
+  if (k === 'epub') {
+    return res.send(page(name, bar(`<span id="loc" class="muted small">Loading…</span>`) +
+      `<div class="reader-wrap"><button id="prev" class="page-btn" aria-label="Previous page">‹</button>
+      <div id="reader" data-src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${esc(fp.cfi || '')}"></div>
+      <button id="next" class="page-btn" aria-label="Next page">›</button></div>`,
+    { bare: true, cls: 'theater', scripts: ['/vendor/jszip.min.js', '/vendor/epub.min.js', '/static/progress.js', '/static/reader.js'] }))
+  }
+  res.send(page(name, bar() + `<div class="narrow-page"><p>This file type can’t be shown in the browser.</p><a class="btn primary" href="${src}?download=1">Download it</a></div>`, { bare: true, cls: 'theater' }))
+})
+
+// Streaming with HTTP range support, so players can seek
+app.get('/stream/:id/:idx', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.sendStatus(404)
+  let files
+  try { files = await getFiles(item) } catch { return res.sendStatus(504) }
+  const f = files[Number(req.params.idx)]
+  if (!f || f.missing) return res.sendStatus(404)
+
+  const size = f.length
+  let start = 0; let end = size - 1
+  const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '')
+  if (range && size > 0) {
+    if (range[1] === '' && range[2] !== '') { start = Math.max(0, size - Number(range[2])) } else {
+      start = Number(range[1] || 0)
+      if (range[2]) end = Math.min(Number(range[2]), size - 1)
+    }
+    if (start > end || start >= size) return res.status(416).set('Content-Range', `bytes */${size}`).end()
+    res.status(206).set('Content-Range', `bytes ${start}-${end}/${size}`)
+  }
+  res.set({
+    'Accept-Ranges': 'bytes',
+    'Content-Length': Math.max(end - start + 1, 0),
+    'Content-Type': MIME[ext(f.name)] || 'application/octet-stream',
+    'Content-Disposition': `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(path.basename(f.name))}`
+  })
+  if (req.method === 'HEAD' || size === 0) return res.end()
+  const stream = f.open({ start, end })
+  stream.on('error', () => res.destroy())
+  res.on('close', () => stream.destroy())
+  stream.pipe(res)
+})
+
+// Cover art for your own files
+app.get('/cover/:id', (req, res) => {
+  const item = find(req.params.id)
+  if (!item?.coverFile || item.origin === 'torrent') return res.sendStatus(404)
+  res.set('Cache-Control', 'max-age=86400').sendFile(path.join(item.dir, item.coverFile), { dotfiles: 'allow' }, err => err && !res.headersSent && res.sendStatus(404))
+})
+
+// SRT -> WebVTT so browsers can show subtitles
+app.get('/subs/:id/:idx', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.sendStatus(404)
+  let files
+  try { files = await getFiles(item) } catch { return res.sendStatus(504) }
+  const f = files[Number(req.params.idx)]
+  if (!f || f.missing || kind(f.name) !== 'subtitle') return res.sendStatus(404)
+  const chunks = []
+  for await (const c of f.open({})) chunks.push(c)
+  let text = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').replace(/\r/g, '')
+  if (!text.startsWith('WEBVTT')) text = 'WEBVTT\n\n' + text.replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2')
+  res.type('text/vtt').send(text)
+})
+
+app.post('/item/:id/stop', checkCsrf, async (req, res) => {
+  await stopTorrent(req.params.id, true)
+  res.redirect('/')
+})
+
+app.post('/item/:id/delete', checkCsrf, async (req, res) => {
+  const item = find(req.params.id)
+  if (item) {
+    if (item.origin === 'torrent') {
+      await stopTorrent(item.id, true)
+      if (item.source.startsWith(TORRENTS)) fs.rmSync(item.source, { force: true })
+    }
+    // Only files uploaded through this app are deleted. Folder items just leave the library.
+    if (item.origin === 'upload' && path.dirname(item.dir) === UPLOADS) fs.rmSync(item.dir, { recursive: true, force: true })
+    catalog = catalog.filter(i => i.id !== item.id)
+    delete progress[item.id]
+    save(); saveProgress()
+  }
+  res.redirect('/')
+})
+
+// ------------------------------------------------------------------ status
+app.get('/status', (req, res) => {
+  const rows = [...active.keys()].map(id => {
+    const item = find(id); const t = loaded.get(id)
+    return `<li><a href="/item/${id}"><span class="ep"><span class="ep-title">${esc(item?.title || id)}</span></span>
+      <span class="chips">${t ? stats(t) : '<span class="chip">starting…</span>'}</span></a></li>`
+  })
+  const count = t => catalog.filter(i => i.type === t).length
+  res.send(page('Status', `<div class="narrow-page"><h1>Status</h1>
+    <div class="tiles"><div class="tile"><b>↓ ${fmtBytes(client.downloadSpeed)}/s</b><span>Download</span></div>
+    <div class="tile"><b>↑ ${fmtBytes(client.uploadSpeed)}/s</b><span>Upload</span></div>
+    <div class="tile"><b>${active.size}</b><span>Active torrents</span></div>
+    <div class="tile"><b>${catalog.length}</b><span>In library</span></div></div>
+    <h2>Active torrents</h2>
+    ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
+    ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}
+    <h2>Library</h2><p class="muted">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} books · ${count('other') + count('auto')} other · ${folders.length} folder(s) watched</p></div>`,
+  { refresh: 5, nav: 'status' }))
+})
+
+app.post('/stop-all', checkCsrf, async (req, res) => {
+  for (const id of [...active.keys()]) await stopTorrent(id, false)
+  res.redirect('/status')
+})
+
+// ------------------------------------------------------------------ start
+// Pick up new files in your folders on startup
+for (const f of folders) scanFolder(f)
+
+app.listen(PORT, HOST, () => {
+  console.log(`Torrent Stream running at http://127.0.0.1:${PORT}`)
+  if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
+    for (const addrs of Object.values(os.networkInterfaces())) {
+      for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on your network: http://${a.address}:${PORT}`)
+    }
+    if (!PASSWORD) console.log('  Tip: set PASSWORD=... so not everyone on your Wi-Fi can use it.')
+  }
+})
+
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => client.destroy(() => process.exit(0)))

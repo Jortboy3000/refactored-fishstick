@@ -1,0 +1,85 @@
+# Torrent Stream
+
+A small app that runs on your own computer and streams video, audio and books
+straight from torrents, so you can start watching or reading without waiting for
+the whole download. It also plays your own music, videos and ebooks.
+
+## Run it
+
+Needs Node.js 22 or newer.
+
+    npm install
+    npm start
+
+Then open http://127.0.0.1:8090 in your browser. Use `PORT=9000 npm start` for a
+different port.
+
+### Use it from your phone, TV or other computers at home
+
+    HOST=0.0.0.0 PASSWORD=pick-something npm start
+
+It prints the address to use, like `http://192.168.1.20:8090`. Only devices on
+your home network can connect; anything from the internet is refused. The
+password is optional but recommended so not everyone on your Wi-Fi can use it.
+(On Windows PowerShell: `$env:HOST="0.0.0.0"; $env:PASSWORD="..."; npm start`.)
+
+## Adding things
+
+Go to **Add**:
+
+- **Import from a website or feed:** paste the address of any web page or
+  RSS/Atom feed and every magnet and `.torrent` link on it is added. It can also
+  follow links to other pages on the same site (up to 200). Running it again
+  only adds new ones. Sites that build their pages with JavaScript may show
+  nothing; use their RSS feed instead if they have one.
+- **Your own files:** add a folder from your computer. Each subfolder becomes
+  one item (an album, a series, a book) and loose files become their own items.
+  A `cover.jpg`/`folder.jpg` inside is used as the cover. Your files play
+  straight from disk and are never changed or deleted. New files are picked up
+  on restart, or press **Rescan**.
+- **Upload files** through the browser (handy from a phone). These are stored
+  in `data/uploads/`.
+- **One torrent** (magnet link, `.torrent` URL or file) or **many at once**.
+
+## Watching, listening and reading
+
+Open an item to see its files. Torrents don't download anything until you open
+a file.
+
+- **Video and audio** play in the browser, and you can skip around. MP4 and WebM
+  work everywhere; MKV works when the browser supports the codecs inside (H.264 +
+  AAC usually do in Chrome/Edge).
+- **Albums and audiobooks:** **Play all** plays every track in order.
+- **Subtitles:** `.srt` and `.vtt` files next to a video are picked up
+  automatically.
+- **Books:** PDFs open in the browser's viewer, EPUBs in the built-in reader
+  (arrow keys turn pages), and `.txt` as plain text.
+- **Continue:** where you stopped in videos, music and books is saved on the
+  server, so you can start on the TV and pick up on your phone. It shows up in
+  the Continue row and the Resume button.
+- **Next episode:** when an episode ends, the next one starts after a short
+  countdown.
+- **Keyboard (video):** space = play/pause, ← / → = skip 10s, F = fullscreen,
+  N = next episode. In books, ← / → turn pages.
+
+## Good to know
+
+- Streaming still downloads the parts you watch. They're cached in
+  `data/cache/` until you press **Stop & clear cache** or **Remove from library**.
+- While a torrent is running you also upload pieces to other people, and your IP
+  address is visible to them. That's how BitTorrent works. Check **Status** to
+  see what's running, and **Stop all** when you're done.
+- Your own files never go through BitTorrent, so nobody else sees them.
+- Your library is stored in `data/catalog.json`.
+
+## Free, legal places to find torrents
+
+- Internet Archive (archive.org): most items have a "Torrent" download link
+- Blender open movies (Big Buck Bunny, Sintel, etc.)
+- Linux distributions and other open-source software
+- Creative Commons music and film sites
+
+## Files
+
+- `server.js`: the whole server (library, importing, your files, streaming, login)
+- `public/`: the dark theme stylesheet, video/audio player, album player and EPUB reader
