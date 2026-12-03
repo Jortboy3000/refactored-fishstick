@@ -17,3 +17,14 @@ document.addEventListener('error', function (e) {
     img.style.display = 'none'
   }
 }, true)
+
+// Filter bars apply as soon as something changes; the Apply button is only needed without JS
+document.querySelectorAll('form.filters').forEach(function (form) {
+  var btn = form.querySelector('.apply')
+  if (btn) btn.hidden = true
+  form.addEventListener('change', function () {
+    // leave out empty/default fields so URLs stay short
+    Array.prototype.forEach.call(form.elements, function (el) { if ((el.tagName === 'SELECT' && (el.value === '' || el.value === '0'))) el.disabled = true })
+    form.submit()
+  })
+})

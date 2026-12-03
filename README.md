@@ -75,6 +75,15 @@ non-commercial use, so no account or key is needed.
   (or type `none` to hide the rating).
 - Set `IMDB=off` to turn this off.
 
+### Best first
+
+Films and shows are ranked **best first** everywhere: the library, the Movies & TV row and every
+Discover shelf. The ranking uses a weighted IMDb score, so a 9.0 with 40 votes doesn't beat an 8.3
+with 500,000. Unrated titles go last. Above every grid there's a filter bar: sort (best, highest
+rated, most popular, newest, oldest, A–Z), minimum rating, genre, decade, rated only, and hide finished.
+Discover also has a **★ Top rated** tab and row that merge the best films from every free film source,
+with duplicate uploads removed.
+
 ## Adding things
 
 Go to **Add**:

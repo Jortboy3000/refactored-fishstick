@@ -364,6 +364,79 @@ const NO_IMDB = new Set(['nasa', 'commons-video', 'loc-films', 'peertube'])
 const ratingFor = i => (i.type === 'video' || i.type === 'auto') && !NO_IMDB.has(i.src || String(i.id).split('.')[1]) ? imdb.lookup(i) : null
 const fmtVotes = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n)
 
+// ------------------------------------------------------------------ ranking & filters
+// IMDb-style weighted score: pulls ratings with few votes towards an average,
+// so a 9.0 with 40 votes doesn't outrank an 8.3 with 500k.
+const PRIOR = 6.4
+const PRIOR_VOTES = 3000
+const score = r => r ? (r.votes * r.rating + PRIOR_VOTES * PRIOR) / (r.votes + PRIOR_VOTES) : null
+const yearOf = (i, r) => Number(String(i.year || '').slice(0, 4)) || imdb.parseRelease(i.title).year || r?.year || null
+const watched = i => Object.values(progress[i.id]?.files || {}).some(f => filePct(f) >= 0.95)
+// comparators that always put missing values last
+const desc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : y - x }
+const asc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : x - y }
+const SORTS = {
+  best: ['Best first', desc(x => x.s)],
+  rating: ['Highest rated', desc(x => x.r?.rating)],
+  popular: ['Most popular', desc(x => x.r?.votes)],
+  added: ['Recently added', desc(x => x.i.added)],
+  source: ['Source order', () => 0],
+  newest: ['Newest', desc(x => x.y)],
+  oldest: ['Oldest', asc(x => x.y)],
+  title: ['A–Z', (a, b) => a.i.title.localeCompare(b.i.title)]
+}
+
+// Rank and filter a list. Options come from the query string; `rated` says whether IMDb filters apply.
+function rankItems (raw, query, { sorts, defaultSort, toItem = x => x, rated = true, dedupe = false, library = false, ratedOnly = false }) {
+  let list = raw.map((x, n) => { const i = toItem(x); const r = rated ? ratingFor(i) : null; return { x, i, r, s: score(r), y: yearOf(i, r), n } })
+  const anyRated = list.some(e => e.r)
+  const genres = [...new Set(list.flatMap(e => e.r?.genres || []))].sort()
+  const decades = [...new Set(list.map(e => e.y && Math.floor(e.y / 10) * 10).filter(Boolean))].sort((a, b) => b - a)
+  const f = {
+    sort: sorts.includes(query.sort) ? query.sort : defaultSort,
+    min: [5, 6, 7, 8].includes(Number(query.min)) ? Number(query.min) : 0,
+    genre: genres.includes(query.genre) ? query.genre : '',
+    decade: decades.includes(Number(query.decade)) ? Number(query.decade) : 0,
+    rated: ratedOnly || query.rated === '1',
+    unwatched: query.unwatched === '1'
+  }
+  if (f.min) list = list.filter(e => e.r && e.r.rating >= f.min)
+  if (f.genre) list = list.filter(e => e.r?.genres.includes(f.genre))
+  if (f.decade) list = list.filter(e => e.y >= f.decade && e.y < f.decade + 10)
+  if (f.rated) list = list.filter(e => e.r)
+  if (f.unwatched) list = list.filter(e => !watched(e.i))
+  list.sort((a, b) => SORTS[f.sort][1](a, b) || a.n - b.n)
+  // The Archive often has several uploads of one film: keep the first of each
+  if (dedupe) { const seen = new Set(); list = list.filter(e => !e.r || (seen.has(e.r.id) ? false : seen.add(e.r.id))) }
+  const total = ratedOnly ? list.length : raw.length
+  return { list, f, genres, decades, total, rated: anyRated, library, sorts, ratedOnly }
+}
+
+// The filter bar above a grid. Plain GET form; app.js submits it on change.
+function filterBar (action, hidden, rk) {
+  const { f, genres, decades, sorts, library } = rk
+  const opt = (v, label, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(label)}</option>`
+  const sel = (name, label, options) => `<label class="sel"><span>${label}</span><select name="${name}">${options}</select></label>`
+  const check = (name, label, on) => `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? ' checked' : ''}> ${label}</label>`
+  const active = f.min || f.genre || f.decade || (f.rated && !rk.ratedOnly) || f.unwatched
+  const resetUrl = action + (Object.keys(hidden).length ? '?' + new URLSearchParams(hidden) : '')
+  return `<form class="filters" method="get" action="${action}">
+    ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('')}
+    ${sel('sort', 'Sort', sorts.map(k => opt(k, SORTS[k][0], f.sort)).join(''))}
+    ${rk.rated ? sel('min', 'Rating', opt(0, 'Any', f.min) + [8, 7, 6, 5].map(n => opt(n, `${n}+ ★`, f.min)).join('')) : ''}
+    ${genres.length ? sel('genre', 'Genre', opt('', 'All', f.genre) + genres.map(g => opt(g, g, f.genre)).join('')) : ''}
+    ${decades.length > 1 ? sel('decade', 'Decade', opt(0, 'All', f.decade) + decades.map(d => opt(d, d + 's', f.decade)).join('')) : ''}
+    ${rk.rated && !rk.ratedOnly ? check('rated', 'Rated only', f.rated) : ''}
+    ${library ? check('unwatched', 'Hide finished', f.unwatched) : ''}
+    <button class="small apply">Apply</button>
+    ${active ? `<a class="link small" href="${esc(resetUrl)}">Clear filters</a>` : ''}
+    <span class="muted small count">${rk.list.length === rk.total ? `${rk.total}` : `${rk.list.length} of ${rk.total}`}</span></form>`
+}
+const VIDEO_SORTS_LIB = ['best', 'rating', 'popular', 'added', 'newest', 'oldest', 'title']
+const OTHER_SORTS_LIB = ['added', 'newest', 'oldest', 'title']
+const VIDEO_SORTS_DISC = ['best', 'rating', 'popular', 'source', 'newest', 'oldest', 'title']
+const OTHER_SORTS_DISC = ['source', 'newest', 'oldest', 'title']
+
 // Poster card. A coloured placeholder with the title is drawn when there's no cover.
 function card (i, { pct, sub, square } = {}) {
   const cover = coverUrl(i)
@@ -483,23 +556,29 @@ app.get('/', (req, res) => {
   // Search results or one category: a grid
   if (q || type) {
     const needle = q.toLowerCase()
-    const items = catalog.filter(i => (!type || i.type === type) && (!needle || (i.title + ' ' + i.description).toLowerCase().includes(needle)))
+    const matches = catalog.filter(i => (!type || i.type === type) && (!needle || (i.title + ' ' + i.description).toLowerCase().includes(needle)))
+    const videoish = type === 'video' || (!type && matches.some(i => i.type === 'video' || i.type === 'auto'))
+    const rk = rankItems(matches, req.query, { sorts: videoish ? VIDEO_SORTS_LIB : OTHER_SORTS_LIB, defaultSort: videoish ? 'best' : 'added', rated: videoish, library: true })
+    const items = rk.list.map(e => e.i)
+    const hidden = Object.fromEntries([['type', type], ['q', q]].filter(([, v]) => v))
     const heading = q ? `Results for “${esc(q)}”` : esc(TYPE_LABEL[type])
-    return res.send(page(q ? 'Search' : TYPE_LABEL[type], `<div class="browse"><h1>${heading}</h1><p class="muted">${items.length} item${items.length === 1 ? '' : 's'} in your library${q ? ` · <a class="link" href="/discover?q=${encodeURIComponent(q)}">Search online sources too →</a>` : ''}</p>
-      ${items.length ? `<div class="grid">${items.slice(0, 1000).map(i => card(i, { square: allSquare(items) })).join('')}</div>` : '<p class="empty">Nothing here yet.</p>'}
-      ${items.length > 1000 ? '<p class="muted">Showing the first 1000. Search to narrow it down.</p>' : ''}</div>`, { nav: type || '' }))
+    return res.send(page(q ? 'Search' : TYPE_LABEL[type], `<div class="browse"><h1>${heading}</h1><p class="muted">${matches.length} item${matches.length === 1 ? '' : 's'} in your library${q ? ` · <a class="link" href="/discover?q=${encodeURIComponent(q)}">Search online sources too →</a>` : ''}</p>
+      ${matches.length > 1 ? filterBar('/', hidden, rk) : ''}
+      ${items.length ? `<div class="grid">${items.slice(0, 1000).map(i => card(i, { square: allSquare(items) })).join('')}</div>` : `<p class="empty">${matches.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`}
+      ${items.length > 1000 ? '<p class="muted">Showing the first 1000. Search or filter to narrow it down.</p>' : ''}</div>`, { nav: type || '' }))
   }
 
   // Home: hero + rows
   const cont = continueItems()
   const recent = [...catalog].sort((a, b) => b.added - a.added)
-  const heroPick = cont.find(c => coverUrl(c.item))?.item || recent.find(coverUrl) || cont[0]?.item || recent[0]
+  const best = rankItems(catalog.filter(i => i.type === 'video' || i.type === 'auto'), {}, { sorts: ['best'], defaultSort: 'best' }).list.filter(e => e.r && !watched(e.i))
+  const heroPick = cont.find(c => coverUrl(c.item))?.item || best.find(e => coverUrl(e.i) && e.r.rating >= 7)?.i || recent.find(coverUrl) || cont[0]?.item || recent[0]
   const heroCont = cont.find(c => c.item === heroPick)
   const cover = coverUrl(heroPick)
   const hero = `<section class="hero" style="--h:${hue(heroPick.title)}">
     ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="hero-body">${cover ? `<img class="hero-poster" src="${esc(cover)}" alt="">` : ''}
-      <div><p class="kicker">${heroCont ? 'Continue' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
+      <div><p class="kicker">${heroCont ? 'Continue' : ratingFor(heroPick)?.rating >= 7 ? 'Top rated in your library' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
       <p class="meta">${esc(typeLabel(heroPick))} · ${esc(originName(heroPick))}</p>
       ${heroPick.description ? `<p class="desc">${esc(heroPick.description)}</p>` : ''}
       <div class="btns"><a class="btn primary" href="/item/${heroPick.id}/start">${ICON.play} ${heroCont ? 'Resume' : 'Play'}</a>
@@ -511,13 +590,12 @@ app.get('/', (req, res) => {
     return f.dur ? `${fmtTime(f.dur - f.pos)} left` : f.pct ? `${Math.round(f.pct * 100)}% read` : ''
   }
   const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
-  const topRated = recent.map(i => ({ i, r: ratingFor(i) })).filter(x => x.r && x.r.rating >= 7 && x.r.votes >= 1000)
-    .sort((a, b) => b.r.rating - a.r.rating).slice(0, 20).map(x => x.i)
+  const topRated = best.filter(e => e.r.rating >= 7 && e.r.votes >= 1000).slice(0, 20).map(e => e.i)
   res.send(page('Home', hero + `<div class="rows">
     ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
     ${row('Recently added', recent.slice(0, 20), null)}
     ${row('Top rated', topRated, null)}
-    ${row('Movies & TV', byType('video'), '/?type=video')}
+    ${row('Movies & TV', rankItems(recent.filter(i => i.type === 'video'), {}, { sorts: ['best'], defaultSort: 'best' }).list.slice(0, 30).map(e => e.i), '/?type=video')}
     ${row('Music', byType('audio'), '/?type=audio')}
     ${row('Books', byType('book'), '/?type=book')}
     ${row('Not opened yet', pending, null, () => ({ sub: 'Type is detected when opened' }))}
@@ -1007,22 +1085,39 @@ async function searchSource (src, q) {
 
 const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0] })
 const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square })
+const rateable = s => s.type === 'video' && !NO_IMDB.has(s.key)
+const FILM_SOURCES = () => VISIBLE.filter(rateable)
+const discoverRank = (s, results, query) => rankItems(results, query, rateable(s) || s.key === 'best'
+  ? { sorts: s.key === 'best' ? VIDEO_SORTS_DISC.filter(k => k !== 'source') : VIDEO_SORTS_DISC, defaultSort: 'best', toItem: asItem, dedupe: true, ratedOnly: s.key === 'best' }
+  : { sorts: OTHER_SORTS_DISC, defaultSort: 'source', toItem: asItem, rated: false })
+// "Top rated": rated films from every film source, merged
+async function topRatedFree (q) {
+  const all = await Promise.all(FILM_SOURCES().map(s => searchSource(s, q)))
+  return all.flatMap(r => r.results)
+}
 
 app.get('/discover', async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 200)
   const one = SOURCE[req.query.src] && VISIBLE.includes(SOURCE[req.query.src]) ? SOURCE[req.query.src] : null
-  const chips = `<div class="source-chips"><a class="tab${one ? '' : ' on'}" href="/discover${q ? '?q=' + encodeURIComponent(q) : ''}">All sources</a>
+  const best = req.query.src === 'best'
+  const chips = `<div class="source-chips"><a class="tab${one || best ? '' : ' on'}" href="/discover${q ? '?q=' + encodeURIComponent(q) : ''}">All sources</a>
+    <a class="tab${best ? ' on' : ''}" href="/discover?src=best${q ? '&q=' + encodeURIComponent(q) : ''}">★ Top rated</a>
     ${VISIBLE.map(s => `<a class="tab${one === s ? ' on' : ''}" href="/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}">${esc(s.name)}</a>`).join('')}</div>`
   const head = `<div class="discover-head"><h1>Discover</h1>
     <p class="muted">Free films, TV, music, radio, podcasts, audiobooks and books from open online libraries. Play anything instantly or add it to your library.</p>
-    <form class="discover-search" action="/discover" method="get">${one ? `<input type="hidden" name="src" value="${one.key}">` : ''}
+    <form class="discover-search" action="/discover" method="get">${one || best ? `<input type="hidden" name="src" value="${best ? 'best' : one.key}">` : ''}
       ${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${one ? esc(one.name) : 'everything'}…" aria-label="Search online sources"><button class="primary">Search</button></form>${chips}</div>`
 
-  if (one) {
-    const r = await searchSource(one, q)
-    const square = one.type !== 'video'
-    return res.send(page('Discover', `${head}<div class="browse"><h2>${esc(one.name)}${q ? ` · “${esc(q)}”` : ''}</h2><p class="muted">${esc(one.blurb)}</p>
-      ${r.error ? `<p class="error">${esc(one.name)} is unavailable: ${esc(r.error)}</p>` : r.results.length ? `<div class="grid">${r.results.map(x => discoverCard(x, square)).join('')}</div>` : '<p class="empty">Nothing found.</p>'}</div>`,
+  if (one || best) {
+    const src = best ? { key: 'best', name: 'Top rated', blurb: 'The best-rated films and shows from every free film source, by IMDb rating', type: 'video' } : one
+    const r = best ? { results: await topRatedFree(q) } : await searchSource(one, q)
+    const rk = discoverRank(src, r.results, req.query)
+    const square = src.type !== 'video'
+    const hidden = Object.fromEntries([['src', src.key], ['q', q]].filter(([, v]) => v))
+    return res.send(page('Discover', `${head}<div class="browse"><h2>${esc(src.name)}${q ? ` · “${esc(q)}”` : ''}</h2><p class="muted">${esc(src.blurb)}</p>
+      ${r.error ? `<p class="error">${esc(src.name)} is unavailable: ${esc(r.error)}</p>` : r.results.length
+        ? `${r.results.length > 1 ? filterBar('/discover', hidden, rk) : ''}${rk.list.length ? `<div class="grid">${rk.list.map(e => discoverCard(e.x, square)).join('')}</div>` : '<p class="empty">Nothing matches these filters.</p>'}`
+        : '<p class="empty">Nothing found.</p>'}</div>`,
     { nav: 'discover' }))
   }
 
@@ -1032,10 +1127,16 @@ app.get('/discover', async (req, res) => {
     const more = `/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}`
     if (r.error) return `<section class="shelf"><div class="shelf-head"><h2>${esc(s.name)}</h2></div><p class="shelf-note">Unavailable right now: ${esc(r.error)}</p></section>`
     if (!r.results.length) return q ? '' : ''
+    const ranked = discoverRank(s, r.results, {}).list
     return `<section class="shelf"><div class="shelf-head"><h2>${esc(s.name)}</h2><span class="muted small">${esc(s.blurb)}</span><a href="${more}">See all</a></div>
-      <div class="rail">${r.results.slice(0, 24).map(x => discoverCard(x, s.type !== 'video')).join('')}</div></section>`
+      <div class="rail">${ranked.slice(0, 24).map(e => discoverCard(e.x, s.type !== 'video')).join('')}</div></section>`
   }).join('')
-  res.send(page('Discover', `${head}<div class="rows discover-rows">${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}</div>`, { nav: 'discover' }))
+  // Lead with the best-rated films across all film sources
+  const top = discoverRank({ type: 'video', key: 'best' }, all.filter(({ s }) => rateable(s)).flatMap(({ r }) => r.results), {}).list
+    .filter(e => e.r.votes >= 500).slice(0, 24)
+  const topRow = top.length >= 4 ? `<section class="shelf"><div class="shelf-head"><h2>★ Top rated free films</h2><span class="muted small">Best IMDb ratings across every free film source</span><a href="/discover?src=best${q ? '&q=' + encodeURIComponent(q) : ''}">See all</a></div>
+      <div class="rail">${top.map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
+  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}</div>`, { nav: 'discover' }))
 })
 
 // ------------------------------------------------------------------ status

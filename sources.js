@@ -30,13 +30,13 @@ const iaCover = id => `${IA}/services/img/${encodeURIComponent(id)}`
 
 const RIP_RE = /\b(dvd ?rip|br ?rip|web ?rip|web-?dl|hd ?rip|bluray|x26[45]|h\.?26[45]|xvid|hevc|720p|1080p|2160p|hdtv|camrip|hdcam|yify|rarbg)\b/i
 
-function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc' }) {
+function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc', pool = LIMIT }) {
   return {
     key, name, blurb, type,
     async search (q) {
       const query = q ? `(${q}) AND ${filter}` : filter
       const url = `${IA}/advancedsearch.php?q=${encodeURIComponent(query + ' AND NOT mediatype:collection')}` +
-        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&rows=' + LIMIT + '&output=json' +
+        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&rows=' + (q ? Math.max(LIMIT, pool / 2) : pool) + '&output=json' +
         (q ? '' : `&sort[]=${encodeURIComponent(sort)}`)
       const d = await getJson(url)
       // Skip re-uploads of commercial releases (they get taken down and aren't what these shelves are for)
@@ -436,9 +436,9 @@ const ccmixter = {
 
 // ------------------------------------------------------------------ the list, in the order shown
 export const SOURCES = [
-  iaSource({ key: 'ia-films', name: 'Archive films', blurb: 'Feature films, cartoons, newsreels and more from the Internet Archive', type: 'video', filter: 'mediatype:movies AND (collection:feature_films OR collection:classic_cartoons OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films)', sort: 'week desc' }),
-  iaSource({ key: 'ia-tv', name: 'Archive TV & video', blurb: 'Classic TV, documentaries and everything else on the Internet Archive', type: 'video', filter: 'mediatype:movies AND collection:(classic_tv OR prelinger OR documentaries OR newsandpublicaffairs OR classic_tv_commercials)' }),
-  iaSource({ key: 'ia-silent', name: 'Silent films', blurb: 'Chaplin, Keaton, Lloyd and the silent era', type: 'video', filter: 'mediatype:movies AND collection:silent_films' }),
+  iaSource({ key: 'ia-films', name: 'Archive films', blurb: 'Feature films, cartoons, newsreels and more from the Internet Archive', type: 'video', filter: 'mediatype:movies AND (collection:feature_films OR collection:classic_cartoons OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films)', pool: 200 }),
+  iaSource({ key: 'ia-tv', name: 'Archive TV & video', blurb: 'Classic TV, documentaries and everything else on the Internet Archive', type: 'video', filter: 'mediatype:movies AND collection:(classic_tv OR prelinger OR documentaries OR newsandpublicaffairs OR classic_tv_commercials)', pool: 200 }),
+  iaSource({ key: 'ia-silent', name: 'Silent films', blurb: 'Chaplin, Keaton, Lloyd and the silent era', type: 'video', filter: 'mediatype:movies AND collection:silent_films', pool: 200 }),
   nasa,
   commonsSource({ key: 'commons-video', name: 'Wikimedia video', blurb: 'Public-domain and Creative Commons video from Wikimedia Commons', type: 'video', filetype: 'video', fallback: 'documentary' }),
   locSource({ key: 'loc-films', name: 'Library of Congress films', blurb: 'Early cinema, newsreels and oral histories', type: 'video', path: 'film-and-videos', format: 'video' }),
