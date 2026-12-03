@@ -282,3 +282,8 @@ video::cue { background: rgba(0,0,0,.75); font-size: 1.05em; line-height: 1.35; 
 .empty-hero.small { padding: 40px 16px; }
 #toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #fff; color: #000; font-weight: 600; padding: 10px 18px; border-radius: 999px; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; z-index: 50; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* Artwork */
+.hero-bg.wide { filter: none; opacity: .55; background-position: center 25%; }
+.credits { margin-top: 2px; }
+.source-note { margin-top: -6px; }

@@ -14,6 +14,7 @@ import { Readable } from 'node:stream'
 import { SOURCE, VISIBLE } from './sources.js'
 import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
+import * as art from './artwork.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -32,11 +33,11 @@ imdb.init(DATA)
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return fallback } }
 let catalog = readJson(CATALOG, [])
 let folders = readJson(FOLDERS, [])
-const save = () => { fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2)); autoSubsSoon() }
+const save = () => { fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2)); autoSubsSoon(); artworkSoon() }
 // My List: things saved to watch later. Online items keep a snapshot so the list shows without fetching.
 const WATCHLIST = path.join(DATA, 'watchlist.json')
 let watchlist = readJson(WATCHLIST, []) // [{ id, at, title, poster, type, src, year }]
-const saveWatchlist = () => fs.writeFileSync(WATCHLIST, JSON.stringify(watchlist))
+const saveWatchlist = () => { fs.writeFileSync(WATCHLIST, JSON.stringify(watchlist)); artworkSoon() }
 const onList = id => watchlist.some(w => w.id === id)
 const PROGRESS = path.join(DATA, 'progress.json')
 let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
@@ -346,7 +347,15 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const fmtBytes = n => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++ } return `${n.toFixed(i ? 1 : 0)} ${u[i]}` }
 const fmtTime = s => { s = Math.floor(s || 0); const h = Math.floor(s / 3600); const m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0') }
 const cap = s => s[0].toUpperCase() + s.slice(1)
-const coverUrl = i => i.poster || (i.coverFile ? `/cover/${i.id}` : '')
+// Which picture to show: your own cover.jpg first, then a found poster (which also replaces the
+// Archive's title-card frames), then whatever the source gave us.
+const coverUrl = i => {
+  if (i.coverFile) return `/cover/${i.id}`
+  const found = art.get(i.id)?.poster
+  if (found && (!i.poster || (i.type === 'video' && /^ia-/.test(i.src || '')))) return found
+  return i.poster || found || ''
+}
+const backdropUrl = i => art.get(i.id)?.backdrop || coverUrl(i)
 const originLabel = { torrent: 'Torrent', folder: 'Your files', upload: 'Uploaded', remote: 'Online' }
 const originName = i => (i.origin === 'remote' ? SOURCE[i.src]?.name || 'Online' : originLabel[i.origin])
 const TYPE_LABEL = { video: 'Movies & TV', audio: 'Music', book: 'Books', other: 'Other', auto: 'Not opened yet' }
@@ -595,8 +604,9 @@ app.get('/', (req, res) => {
   const heroPick = cont.find(c => coverUrl(c.item))?.item || best.find(e => coverUrl(e.i) && e.r.rating >= 7)?.i || recent.find(coverUrl) || cont[0]?.item || recent[0]
   const heroCont = cont.find(c => c.item === heroPick)
   const cover = coverUrl(heroPick)
+  const heroBg = backdropUrl(heroPick)
   const hero = `<section class="hero" style="--h:${hue(heroPick.title)}">
-    ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
+    ${heroBg ? `<div class="hero-bg${heroBg !== cover ? ' wide' : ''}" style="background-image:url('${esc(heroBg)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="hero-body">${cover ? `<img class="hero-poster" src="${esc(cover)}" alt="">` : ''}
       <div><p class="kicker">${heroCont ? 'Continue' : ratingFor(heroPick)?.rating >= 7 ? 'Top rated in your library' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
       <p class="meta">${esc(typeLabel(heroPick))} · ${esc(originName(heroPick))}</p>
@@ -794,8 +804,9 @@ function startTarget (item, files) {
 
 function itemHero (item, inner) {
   const cover = coverUrl(item)
+  const bg = backdropUrl(item)
   return `<section class="detail" style="--h:${hue(item.title)}">
-    ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
+    ${bg ? `<div class="hero-bg${bg !== cover ? ' wide' : ''}" style="background-image:url('${esc(bg)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="detail-body"><div class="detail-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
     <div class="detail-info"><h1>${esc(item.title)}</h1>${inner}</div></div></section>`
 }
@@ -830,7 +841,11 @@ app.get('/item/:id', async (req, res) => {
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
   const chips = extra => `<div class="chips"><span class="chip">${esc(typeLabel(item))}</span><span class="chip">${esc(originName(item))}</span>${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.year ? `<span class="chip">${esc(item.year.slice(0, 4))}</span>` : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${imdbChips}${extra}</div>${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
-  const desc = item.description ? `<p class="desc">${esc(item.description)}</p>` : ''
+  const found = art.get(item.id)
+  if (!found) art.request([item.id]) // look it up for next time
+  const credits = [found?.director?.length ? `Directed by ${found.director.join(', ')}` : '', found?.cast?.length && item.type !== 'audio' ? `Starring ${found.cast.slice(0, 4).join(', ')}` : ''].filter(Boolean).join(' · ')
+  const plot = item.description || found?.description || ''
+  const desc = `${credits ? `<p class="meta credits">${esc(credits)}</p>` : ''}${plot ? `<p class="desc">${esc(plot)}</p>` : ''}${!item.description && found?.description && found.source ? `<p class="muted small source-note">Summary from ${esc(found.source)}</p>` : ''}`
   const rating = ratingFor(item)
   const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb"><b>IMDb</b> ★ ${rating.rating.toFixed(1)} <span>${fmtVotes(rating.votes)}</span></a>` +
     `${rating.runtime ? `<span class="chip">${rating.runtime >= 60 ? Math.floor(rating.runtime / 60) + 'h ' : ''}${rating.runtime % 60}m</span>` : ''}${rating.genres.map(g => `<span class="chip">${esc(g)}</span>`).join('')}` : ''
@@ -1054,6 +1069,22 @@ app.get('/stream/:id/:idx', async (req, res) => {
   stream.pipe(res)
 })
 
+// Artwork found online (saved locally)
+app.get('/art/:name', (req, res) => {
+  const p = art.artPath(req.params.name)
+  if (!p) return res.sendStatus(404)
+  res.set('Cache-Control', 'max-age=31536000, immutable').sendFile(p, { dotfiles: 'allow' }, err => err && !res.headersSent && res.sendStatus(404))
+})
+app.post('/artwork/key', checkCsrf, async (req, res) => {
+  try {
+    await art.setTmdbKey(req.body.key)
+    art.retryMissing(!!req.body.key) // with a key, redo everything for better posters and backdrops
+    artworkSoon()
+    res.redirect('/status#artwork')
+  } catch (e) { res.status(400).send(errorPage(e.message, '/status#artwork')) }
+})
+app.post('/artwork/retry', checkCsrf, (req, res) => { art.retryMissing(req.body.all === '1'); artworkSoon(); res.redirect('/status#artwork') })
+
 // Subtitles made by the app
 app.get('/gensubs/:id/:name', (req, res) => {
   const p = subs.trackPath(req.params.id, req.params.name)
@@ -1185,7 +1216,7 @@ app.post('/item/:id/save', checkCsrf, async (req, res) => {
 
 app.post('/item/:id/imdb', checkCsrf, (req, res) => {
   if (!find(req.params.id)) return res.status(404).send(page('Not found', '<p class="empty">That item is gone.</p>'))
-  try { imdb.setOverride(req.params.id, req.body.imdb) } catch (e) { return res.status(400).send(page('IMDb', `<div class="narrow-page"><p class="error">${esc(e.message)}</p><a class="btn" href="/item/${req.params.id}">Back</a></div>`)) }
+  try { imdb.setOverride(req.params.id, req.body.imdb); art.forget(req.params.id) } catch (e) { return res.status(400).send(page('IMDb', `<div class="narrow-page"><p class="error">${esc(e.message)}</p><a class="btn" href="/item/${req.params.id}">Back</a></div>`)) }
   res.redirect(`/item/${req.params.id}`)
 })
 
@@ -1266,6 +1297,17 @@ app.get('/discover', async (req, res) => {
 })
 
 // ------------------------------------------------------------------ status
+function artworkStatus () {
+  const s = art.status()
+  return `<p class="muted">${s.found} of ${s.checked} titles have posters or details${s.pending ? ` · looking up ${s.pending} more…` : ''}.
+    Movies &amp; shows come from ${s.tmdb ? 'TMDB, then Wikipedia' : 'Wikipedia'}, albums from MusicBrainz, books from Open Library, and your own videos get a frame from the video.</p>
+    <form method="post" action="/artwork/key" class="subs-form">${csrfField}
+      <label class="sel"><span>TMDB key</span><input name="key" type="password" autocomplete="off" placeholder="${s.tmdb ? 'Saved (paste a new one to change, or leave empty to remove)' : 'Optional: for sharper posters, backdrops and cast'}" style="min-width:300px"></label>
+      <button class="small">Save</button></form>
+    <p class="muted small">A TMDB key is free: make an account at themoviedb.org, then Settings → API. Either the “API Key” or the “Read Access Token” works.</p>
+    <form method="post" action="/artwork/retry" class="inline">${csrfField}<button class="ghost small">Look again for missing ones</button></form>
+    <form method="post" action="/artwork/retry" class="inline">${csrfField}<input type="hidden" name="all" value="1"><button class="ghost small">Redo all</button></form>`
+}
 function subsStatus () {
   const t = subs.tools()
   const jobs = subs.list().slice().reverse()
@@ -1305,6 +1347,7 @@ app.get('/status', (req, res) => {
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}
     <h2 id="subtitles">Subtitles</h2>${subsStatus()}
+    <h2 id="artwork">Posters &amp; info</h2>${artworkStatus()}
     <h2>IMDb ratings</h2><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
     ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}
     <h2>Library</h2><p class="muted">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} books · ${count('other') + count('auto')} other · ${folders.length} folder(s) watched</p></div>`,
@@ -1355,6 +1398,32 @@ app.post('/subs/auto', checkCsrf, (req, res) => {
   saveAuto()
   res.redirect('/status#subtitles')
 })
+
+// ------------------------------------------------------------------ artwork
+art.init(DATA, async id => {
+  const w = watchlist.find(x => x.id === id)
+  const item = find(id) || (w && { ...w, origin: 'remote' })
+  if (!item || item.live) return null
+  const local = item.origin === 'folder' || item.origin === 'upload'
+  const firstOf = k => local ? item.files.filter(f => kind(f) === k).sort()[0] : null
+  if (item.type === 'video' || item.type === 'auto') {
+    if (imdb.status().state === 'loading' || imdb.status().state === 'building') return { wait: true }
+    const r = ratingFor(item)
+    const video = firstOf('video')
+    if (r) return { kind: 'film', imdb: r.id, frameInput: video && !item.coverFile ? path.join(item.dir, video) : null }
+    if (video && !item.coverFile) return { kind: 'frame', input: path.join(item.dir, video) }
+    return null
+  }
+  if (item.type === 'audio' && local && !item.coverFile) {
+    const a = firstOf('audio')
+    return a ? { kind: 'album', title: item.title, input: path.join(item.dir, a) } : null
+  }
+  if (item.type === 'book' && !item.poster && !item.coverFile) return { kind: 'book', title: imdb.parseRelease(item.title).title, author: item.creator || '' }
+  return null
+})
+var artTimer
+function artworkSoon () { clearTimeout(artTimer); artTimer = setTimeout(() => art.request([...catalog.map(i => i.id), ...watchlist.map(w => w.id)]), 4000) }
+artworkSoon()
 
 // ------------------------------------------------------------------ start
 // The subtitle maker reads local files directly and everything else through our own stream URL

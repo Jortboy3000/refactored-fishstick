@@ -144,6 +144,26 @@ rated, most popular, newest, oldest, A–Z), minimum rating, genre, decade, rate
 Discover also has a **★ Top rated** tab and row that merge the best films from every free film source,
 with duplicate uploads removed.
 
+## Posters & info
+
+Stream fills in pictures and details for your library by itself, in the background:
+
+| What | Where it comes from |
+|---|---|
+| Films and shows (matched on IMDb) | Poster, plot and director from **Wikipedia/Wikidata** — no account needed |
+| …or, with a free TMDB key | Posters, wide backgrounds, plot, cast and director from **TMDB** (better pictures) |
+| Your own videos with no match | A still frame from the middle of the video (needs ffmpeg) |
+| Music folders | Album covers from **MusicBrainz + Cover Art Archive**, using the file tags or an `Artist - Album` folder name |
+| Books | Covers from **Open Library** |
+
+Pictures are saved in `data/art`, so each one is only downloaded once. Anything not found is tried again
+two weeks later; if a site was busy, it's retried in half an hour. A wrong match can be fixed by setting
+the right IMDb title on the item page — the picture follows.
+
+**Better pictures with TMDB (optional):** make a free account at themoviedb.org, go to
+Settings → API, copy the "API Read Access Token" (or the API key), and paste it into
+**Status → Posters & info**. "Look again for missing ones" there re-checks anything that wasn't found.
+
 ## Adding things
 
 Go to **Add**:
