@@ -1,7 +1,7 @@
 {
   "name": "torrent-stream",
   "version": "1.0.0",
-  "description": "Local-only app for streaming video, audio and books from torrents you add",
+  "description": "Personal media app: stream torrents, your own files and free online libraries",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
@@ -17,5 +17,8 @@
     "fast-xml-parser": "^4.5.7",
     "multer": "^2.5.0",
     "webtorrent": "^3.0.21"
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "^3.8.1"
   }
 }

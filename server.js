@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { SOURCE, VISIBLE } from './sources.js'
 import * as imdb from './imdb.js'
+import * as subs from './subtitles.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -481,6 +482,7 @@ app.disable('x-powered-by')
 app.set('trust proxy', false)
 
 // Only devices on this computer or your home network may connect.
+const isLoopback = (ip = '') => /^(::ffff:)?127\./.test(ip) || ip === '::1'
 function isPrivate (ip = '') {
   ip = ip.replace(/^::ffff:/, '')
   return ip === '::1' || /^127\./.test(ip) || /^10\./.test(ip) || /^192\.168\./.test(ip) ||
@@ -501,6 +503,8 @@ app.use(express.urlencoded({ extended: false, limit: '512kb' }))
 
 // Optional password (set PASSWORD=...). Sessions last until the server restarts.
 const sessions = new Set()
+const INTERNAL = crypto.randomBytes(24).toString('hex') // lets the subtitle maker (ffmpeg) read streams
+const internal = req => isLoopback(req.socket.remoteAddress) && typeof req.headers['x-internal'] === 'string' && sameSecret(req.headers['x-internal'], INTERNAL)
 const loginFails = new Map()
 const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p.length === 2))
 const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest())
@@ -520,7 +524,7 @@ app.post('/login', (req, res) => {
   res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
 })
 app.use((req, res, next) => {
-  if (!PASSWORD || sessions.has(cookie(req).ts_session)) return next()
+  if (!PASSWORD || sessions.has(cookie(req).ts_session) || internal(req)) return next()
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
@@ -743,6 +747,15 @@ function stats (t) {
   return `<span class="chip">${t.numPeers} peer${t.numPeers === 1 ? '' : 's'}</span><span class="chip">↓ ${fmtBytes(t.downloadSpeed)}/s</span><span class="chip">↑ ${fmtBytes(t.uploadSpeed)}/s</span>`
 }
 
+// .srt/.vtt files named like this video, or all of them if none match
+function sidecarSubs (files, idx) {
+  const base = path.basename(files[idx].name, path.extname(files[idx].name)).toLowerCase()
+  const all = files.map((s, i) => ({ s, i })).filter(({ s }) => kind(s.name) === 'subtitle' && !s.missing)
+  const matching = all.filter(({ s }) => s.name.toLowerCase().startsWith(base))
+  return matching.length ? matching : all
+}
+const hasSubs = (item, files, idx) => sidecarSubs(files, idx).length > 0 || subs.tracks(item.id, idx).length > 0
+
 const niceName = p => path.basename(p, path.extname(p)).replace(/[._]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]?\s+(?=\S)/, '').trim() || path.basename(p)
 const byPath = (a, b) => a.f.path.localeCompare(b.f.path, undefined, { numeric: true })
 const indexed = files => files.map((f, idx) => ({ f, idx, k: kind(f.name) }))
@@ -768,6 +781,25 @@ function itemHero (item, inner) {
     ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="detail-body"><div class="detail-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
     <div class="detail-info"><h1>${esc(item.title)}</h1>${inner}</div></div></section>`
+}
+
+// Subtitles box on an item page
+function subsPanel (item, files, media) {
+  const videos = media.filter(r => r.k === 'video')
+  if (!videos.length || item.live) return ''
+  const have = videos.filter(r => hasSubs(item, files, r.idx)).length
+  const job = subs.jobFor(item.id)
+  const busy = job && (job.state === 'queued' || job.state === 'running')
+  const summary = videos.length === 1 ? (have ? 'This video has subtitles.' : 'No subtitles yet.') : `${have} of ${videos.length} videos have subtitles.`
+  const form = busy
+    ? `<form method="post" action="/subs/cancel/${job.id}" class="inline">${csrfField}<input type="hidden" name="back" value="/item/${esc(item.id)}#subtitles"><button class="ghost small">Cancel</button></form>`
+    : `<form method="post" action="/item/${item.id}/subs" class="subs-form">${csrfField}
+        <label class="sel"><span>Spoken language</span>${LANG_FIELD(job?.lang)}</label>
+        <label class="check"><input type="checkbox" name="translate" value="1"${job?.translate ? ' checked' : ''}> Translate to English</label>
+        ${have ? '<label class="check"><input type="checkbox" name="redo" value="1"> Redo ones that have subtitles</label>' : ''}
+        <button class="small${have < videos.length ? ' primary' : ''}">${have < videos.length ? 'Make subtitles' : 'Make again'}</button></form>`
+  return `<section class="subs-panel" id="subtitles"><h3>Subtitles</h3><p class="muted small">${summary} ${have < videos.length ? 'Built-in subtitle tracks are used if the file has them; otherwise the speech is transcribed on this computer with Whisper.' : ''}</p>
+    ${job ? `<p class="subs-status ${esc(job.state)}" data-subs-poll="${busy ? item.id : ''}">${esc(jobText(job))}</p>` : ''}${form}</section>`
 }
 
 app.get('/item/:id', async (req, res) => {
@@ -829,7 +861,7 @@ app.get('/item/:id', async (req, res) => {
   res.send(page(item.title, itemHero(item, `${chips(`${rows.length > 1 ? `<span class="chip">${rows.length} files</span>` : ''}${total ? `<span class="chip">${fmtBytes(total)}</span>` : ''}${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
     ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
     ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${saveBtn}</div>${imdbFix}`) +
-    `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${actions}</div>`))
+    `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${subsPanel(item, files, media)}${actions}</div>`))
 })
 
 app.get('/item/:id/start', async (req, res) => {
@@ -899,12 +931,11 @@ app.get('/item/:id/view/:idx', async (req, res) => {
     <div class="player-title">${esc(name)}</div>${extra || '<span></span>'}</div>`
 
   if (k === 'video' || k === 'audio') {
-    // Subtitles: .srt/.vtt files named like this one, or all of them if none match
-    const base = path.basename(f.name, path.extname(f.name)).toLowerCase()
-    const subs = files.map((s, i) => ({ s, i })).filter(({ s }) => kind(s.name) === 'subtitle')
-    const matching = subs.filter(({ s }) => s.name.toLowerCase().startsWith(base))
-    const tracks = (matching.length ? matching : subs).slice(0, 20)
-      .map(({ s, i }, n) => `<track kind="subtitles" src="/subs/${item.id}/${i}" label="${esc(path.basename(s.name))}"${n === 0 ? ' default' : ''}>`).join('')
+    // Subtitles: files that came with it first, then ones pulled out of the video or made by Whisper
+    const tracks = [
+      ...sidecarSubs(files, idx).map(({ s, i }) => ({ src: `/subs/${item.id}/${i}`, label: path.basename(s.name) })),
+      ...subs.tracks(item.id, idx).map(t => ({ src: `/gensubs/${item.id}/${t.name}`, label: t.label, lang: t.lang }))
+    ].slice(0, 20).map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang && t.lang !== 'und' ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
     // Next file of the same kind, for "next episode"
     const same = indexed(files).filter(r => r.k === k && !r.f.missing).sort(byPath)
     const next = same[same.findIndex(r => r.idx === idx) + 1]
@@ -968,6 +999,44 @@ app.get('/stream/:id/:idx', async (req, res) => {
   stream.pipe(res)
 })
 
+// Subtitles made by the app
+app.get('/gensubs/:id/:name', (req, res) => {
+  const p = subs.trackPath(req.params.id, req.params.name)
+  if (!p) return res.sendStatus(404)
+  res.type('text/vtt').sendFile(p, { dotfiles: 'allow' })
+})
+
+const LANG_FIELD = (sel = 'en') => `<select name="lang" aria-label="Spoken language">${Object.entries(subs.LANGS).map(([k, v]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`
+const subsOpts = body => ({ lang: String(body.lang || 'en'), translate: body.translate === '1', redo: body.redo === '1' })
+
+app.post('/item/:id/subs', checkCsrf, async (req, res) => {
+  const item = await loadItem(req, res)
+  if (!item) return
+  subs.enqueue(item.id, item.title, subsOpts(req.body))
+  res.redirect(`/item/${item.id}#subtitles`)
+})
+app.post('/subs/all', checkCsrf, (req, res) => {
+  const opts = subsOpts(req.body)
+  for (const i of catalog) if (i.type === 'video' || i.type === 'auto') subs.enqueue(i.id, i.title, opts)
+  res.redirect('/status#subtitles')
+})
+app.post('/subs/cancel/:job', checkCsrf, (req, res) => {
+  subs.cancel(req.params.job)
+  const back = String(req.body.back || '')
+  res.redirect(/^\/(?!\/)/.test(back) ? back : '/status#subtitles')
+})
+app.post('/subs/clear', checkCsrf, (req, res) => { subs.clearFinished(); res.redirect('/status#subtitles') })
+app.get('/api/subs/:id', (req, res) => { const j = subs.jobFor(req.params.id); res.json(j ? { state: j.state, text: jobText(j) } : null) })
+
+function jobText (j) {
+  const of = j.files > 1 ? ` · video ${j.file} of ${j.files}` : ''
+  if (j.state === 'queued') return `Waiting in line (${subs.list().filter(x => x.state === 'queued').findIndex(x => x === j) + 1} of ${subs.list().filter(x => x.state === 'queued').length})`
+  if (j.state === 'running') return j.files ? `Making subtitles${of} · ${Math.round(j.pct * 100)}%` : 'Starting…'
+  if (j.state === 'done') return j.files ? `Done: ${j.done} of ${j.files} video${j.files === 1 ? '' : 's'} got subtitles` : 'Every video already had subtitles'
+  if (j.state === 'failed') return `Couldn’t make subtitles: ${j.error}`
+  return 'Cancelled'
+}
+
 // Cover art for your own files
 app.get('/cover/:id', (req, res) => {
   const item = find(req.params.id)
@@ -1011,6 +1080,7 @@ app.post('/item/:id/delete', checkCsrf, async (req, res) => {
     // Only files uploaded through this app are deleted. Folder items just leave the library.
     if (item.origin === 'upload' && path.dirname(item.dir) === UPLOADS) fs.rmSync(item.dir, { recursive: true, force: true })
     catalog = catalog.filter(i => i.id !== item.id)
+    subs.removeItem(item.id)
     delete progress[item.id]
     save(); saveProgress()
   }
@@ -1140,6 +1210,22 @@ app.get('/discover', async (req, res) => {
 })
 
 // ------------------------------------------------------------------ status
+function subsStatus () {
+  const t = subs.tools()
+  const jobs = subs.list().slice().reverse()
+  const active = jobs.filter(j => j.state === 'queued' || j.state === 'running')
+  const recent = jobs.filter(j => !active.includes(j)).slice(0, 8)
+  const li = j => `<li><a href="/item/${esc(j.itemId)}"><span class="ep"><span class="ep-title">${esc(j.title)}</span><span class="muted small">${esc(jobText(j))}</span></span></a>
+    ${active.includes(j) ? `<form method="post" action="/subs/cancel/${j.id}">${csrfField}<button class="ghost small">Cancel</button></form>` : ''}</li>`
+  return `${t.ffmpeg ? '' : '<p class="error">ffmpeg isn’t installed, so subtitles can’t be made. See the README.</p>'}
+    ${active.length ? `<ol class="eps subs-jobs">${active.map(li).join('')}</ol>` : '<p class="muted">Nothing being made right now.</p>'}
+    ${recent.length ? `<details class="subs-recent"><summary class="muted small">Recently finished (${recent.length})</summary><ol class="eps subs-jobs">${recent.map(li).join('')}</ol>
+      <form method="post" action="/subs/clear">${csrfField}<button class="ghost small">Clear finished</button></form></details>` : ''}
+    <form method="post" action="/subs/all" class="subs-form">${csrfField}<label class="sel"><span>Spoken language</span>${LANG_FIELD()}</label>
+      <label class="check"><input type="checkbox" name="translate" value="1"> Translate to English</label>
+      <button class="small primary">Make subtitles for every movie &amp; show</button></form>
+    <p class="muted small">Videos that already have subtitles are skipped. Whisper model: ${esc(t.model)}. About 10× faster than real time on a normal 4-core PC, so a 90-minute film takes 5–10 minutes.</p>`
+}
 app.get('/status', (req, res) => {
   const rows = [...active.keys()].map(id => {
     const item = find(id); const t = loaded.get(id)
@@ -1155,6 +1241,7 @@ app.get('/status', (req, res) => {
     <h2>Active torrents</h2>
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}
+    <h2 id="subtitles">Subtitles</h2>${subsStatus()}
     <h2>IMDb ratings</h2><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
     ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}
     <h2>Library</h2><p class="muted">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} books · ${count('other') + count('auto')} other · ${folders.length} folder(s) watched</p></div>`,
@@ -1167,6 +1254,24 @@ app.post('/stop-all', checkCsrf, async (req, res) => {
 })
 
 // ------------------------------------------------------------------ start
+// The subtitle maker reads local files directly and everything else through our own stream URL
+const selfHost = ['0.0.0.0', '::', '127.0.0.1', 'localhost'].includes(HOST) ? '127.0.0.1' : HOST
+subs.init(DATA, {
+  async resolve (id) {
+    const item = await getItem(id).catch(() => null)
+    if (!item) return null
+    const files = await getFiles(item)
+    const local = item.origin === 'folder' || item.origin === 'upload'
+    return {
+      title: item.title,
+      files: indexed(files).filter(r => r.k === 'video' && !r.f.missing).sort(byPath).map(r => ({
+        idx: r.idx, name: r.f.name, hasSubs: hasSubs(item, files, r.idx),
+        input: local ? path.join(item.dir, r.f.path) : `http://${selfHost.includes(':') ? `[${selfHost}]` : selfHost}:${PORT}/stream/${encodeURIComponent(item.id)}/${r.idx}`,
+        headers: local ? null : { 'X-Internal': INTERNAL }
+      }))
+    }
+  }
+})
 // Pick up new files in your folders on startup
 for (const f of folders) scanFolder(f)
 

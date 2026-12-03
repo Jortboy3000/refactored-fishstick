@@ -28,3 +28,17 @@ document.querySelectorAll('form.filters').forEach(function (form) {
     form.submit()
   })
 })
+
+// Live subtitle progress on item pages
+document.querySelectorAll('[data-subs-poll]').forEach(function (el) {
+  var id = el.getAttribute('data-subs-poll')
+  if (!id) return
+  var timer = setInterval(function () {
+    fetch('/api/subs/' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function (r) { return r.json() }).then(function (j) {
+      if (!j) return
+      el.textContent = j.text
+      el.className = 'subs-status ' + j.state
+      if (j.state !== 'queued' && j.state !== 'running') { clearInterval(timer); setTimeout(function () { location.reload() }, 1200) }
+    }).catch(function () {})
+  }, 3000)
+})

@@ -60,6 +60,32 @@ library** to keep them on your shelves. No accounts or API keys are needed.
 The Internet Archive lets anyone upload, so a few items there may not be
 properly licensed. Each item page links to its source page.
 
+## Subtitles
+
+Open any movie or show and use **Make subtitles** in the Subtitles box, or press
+**Make subtitles for every movie & show** on the Status page. Each video gets subtitles in this order:
+
+1. `.srt`/`.vtt` files that came with it are used as they are.
+2. Subtitle tracks built into the file (common in MKV) are pulled out, since browsers can't show them otherwise.
+3. Otherwise the speech is transcribed with **Whisper** on this computer. Nothing is uploaded.
+   Pick the spoken language, or tick **Translate to English** for foreign-language films.
+
+Jobs run one at a time in the background and pick up again after a restart. The player turns the
+subtitles on automatically, and you can switch tracks from the player's menu.
+
+**You need ffmpeg installed:**
+- Windows: `winget install ffmpeg`
+- Mac: `brew install ffmpeg`
+- Linux: `sudo apt install ffmpeg`
+
+The first time, the Whisper model is downloaded into `data/models` (about 300 MB).
+
+- Speed: the default `base` model runs at about 10–20× real time on a normal 4-core PC, so a
+  90-minute film takes 5–10 minutes.
+- Better accuracy: set `WHISPER_MODEL=small` (about twice as slow, 1.2 GB download).
+- Faster: set `WHISPER_MODEL=tiny`.
+- Silent films and music-only videos have no speech, so they get no subtitles.
+
 ## IMDb ratings
 
 Movies and shows get their IMDb rating, runtime and genres: a ★ badge on posters, chips on the

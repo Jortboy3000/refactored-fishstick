@@ -243,3 +243,23 @@ a.link { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
   .filters .count { grid-column: 1 / -1; }
 }
 .filters label { margin: 0; }
+
+/* Subtitles */
+.subs-panel { margin: 28px 0 8px; padding: 16px 18px; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; background: rgba(255,255,255,.03); }
+.subs-panel h3 { margin: 0 0 6px; font-size: 1rem; }
+.subs-panel p { margin: 0 0 10px; }
+.subs-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 10px 0; }
+.subs-form label { margin: 0; }
+.subs-form .sel { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); font-weight: 400; }
+.subs-form select { background: #1c1c24; color: var(--fg); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: .88rem; }
+.subs-form .check { display: flex; align-items: center; gap: 6px; font-size: .88rem; font-weight: 400; cursor: pointer; }
+.subs-form .check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.subs-status { font-size: .9rem; }
+.subs-status.running, .subs-status.queued { color: #ffd166; }
+.subs-status.done { color: var(--ok); }
+.subs-status.failed { color: #ff8a8f; }
+.subs-jobs li { display: flex; align-items: center; gap: 10px; }
+.subs-jobs li > a { flex: 1; }
+.subs-recent { margin: 8px 0 14px; }
+video::cue { background: rgba(0,0,0,.75); font-size: 1.05em; line-height: 1.35; }
+.subs-form .sel span { white-space: nowrap; }
