@@ -38,18 +38,18 @@ different port.
 
 ### Use it on your phone, tablet or TV
 
-1. On the computer running Stream, click **Phone** (top right).
-2. Pick a password and press **Turn on phone access**.
-3. **Windows** may ask "Allow Node.js through the firewall?". Tick **Private networks** and press **Allow**.
-4. On your phone, join the same Wi-Fi, open the camera and point it at the QR code.
-   Or type the address shown, like `http://192.168.1.20:8090`.
+It works straight away on your home Wi-Fi:
 
-The phone asks for the password once and then remembers it. The computer itself never asks.
-Only devices on your home network can connect; anything from the internet is refused.
-If the phone can't open it, the Phone page lists the usual fixes (firewall, Wi-Fi set to Private,
-guest networks). Tip: "Add to Home Screen" in the phone's browser gives you an app icon.
+1. The first time Stream starts, **Windows** may ask "Allow Node.js through the firewall?".
+   Tick **Private networks** and press **Allow**.
+2. On the PC, click **Phone** (top right). Point your phone's camera at the QR code,
+   or type the address shown, like `http://192.168.1.20:8090`. The black Stream window shows it too.
 
-(Old way, still works: start with `HOST=0.0.0.0 PASSWORD=... npm start`. These override the Phone page.)
+Only devices on your home network can connect, never the internet. There's no password unless you
+add one on the Phone page. You can also switch phone access off there. If the phone can't open it, the
+Phone page lists the usual fixes (firewall, Wi-Fi set to Private, guest networks).
+
+(`HOST=127.0.0.1` or `HOST=0.0.0.0` and `PASSWORD=...` when starting still work and override the Phone page.)
 
 ## Discover: free online libraries
 

@@ -31,8 +31,8 @@ for (const d of [DATA, CACHE, TORRENTS, UPLOADS]) fs.mkdirSync(d, { recursive: t
 // Phone access: set on the Phone page and kept in data/network.json (HOST / PASSWORD settings win if given)
 const NETWORK = path.join(DATA, 'network.json')
 let network = (() => { try { return JSON.parse(fs.readFileSync(NETWORK, 'utf8')) } catch { return {} } })() // { lan, hash }
-const lanOn = () => (ENV_HOST ? !['127.0.0.1', 'localhost', '::1'].includes(ENV_HOST) : !!network.lan)
-const listenHost = () => ENV_HOST || (network.lan ? '0.0.0.0' : '127.0.0.1')
+const lanOn = () => (ENV_HOST ? !['127.0.0.1', 'localhost', '::1'].includes(ENV_HOST) : network.lan !== false) // on unless switched off
+const listenHost = () => ENV_HOST || (lanOn() ? '0.0.0.0' : '127.0.0.1')
 const hasPassword = () => !!(ENV_PASSWORD || network.hash)
 function hashPassword (pw) {
   const salt = crypto.randomBytes(16)
@@ -1456,7 +1456,7 @@ const qr = url => QRCode.toString(url, { type: 'svg', margin: 2, errorCorrection
 app.get('/phone', async (req, res) => {
   const urls = lanOn() ? lanUrls() : []
   const here = isLoopback(req.socket.remoteAddress)
-  const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: 'Password changed. Other devices need to log in again.' }[req.query.done] || ''
+  const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: hasPassword() ? 'Password saved. Other devices need to log in again.' : 'Password removed.' }[req.query.done] || ''
   const codes = await Promise.all(urls.map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
   const fixed = !!ENV_HOST
   res.send(page('Phone', `<div class="narrow-page"><h1>Use it on your phone</h1>
@@ -1473,16 +1473,15 @@ app.get('/phone', async (req, res) => {
         ? `<form method="post" action="/phone" class="panel phone-form">${csrfField}
             ${lanOn()
               ? `<input type="hidden" name="lan" value="0"><button class="ghost">Turn phone access off</button>`
-              : `<input type="hidden" name="lan" value="1">
-                 ${hasPassword() ? '' : `<label>Pick a password<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
-                 <p class="muted small">Your phone asks for it once. This computer never does.</p>`}
-                 <button class="primary">Turn on phone access</button>`}
+              : `<input type="hidden" name="lan" value="1"><button class="primary">Turn on phone access</button>`}
           </form>`
         : `<p class="muted">Change these settings on the computer Stream runs on.</p>
            ${hasPassword() ? `<form method="post" action="/logout">${csrfField}<button class="ghost">Log out on this device</button></form>` : ''}`}
-    ${here && !ENV_PASSWORD && hasPassword() ? `<details class="panel"><summary>Change password</summary>
-        <form method="post" action="/phone/password">${csrfField}<label>New password<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
-        <button class="ghost small">Save</button></form></details>` : ''}
+    ${here && !ENV_PASSWORD ? `<details class="panel"><summary>${hasPassword() ? 'Password: on' : 'Password (optional, off)'}</summary>
+        <p class="muted small">Without one, anyone on your Wi-Fi can open Stream. With one, other devices ask for it once; this computer never does.</p>
+        <form method="post" action="/phone/password">${csrfField}<label>${hasPassword() ? 'New password' : 'Password'}<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
+        <button class="ghost small">Save</button></form>
+        ${hasPassword() ? `<form method="post" action="/phone/password">${csrfField}<input type="hidden" name="remove" value="1"><button class="ghost small">Remove password</button></form>` : ''}</details>` : ''}
     ${lanOn() && here ? `<h2>Phone can’t open it?</h2><ul class="help">
       <li>Make sure the phone is on the same Wi-Fi, not mobile data.</li>
       <li><b>Windows:</b> when it asked “Allow Node.js through the firewall?”, it needed <b>Allow</b> with <b>Private networks</b> ticked.
@@ -1497,20 +1496,17 @@ const onlyHere = (req, res, next) => (isLoopback(req.socket.remoteAddress) ? nex
 app.post('/phone', checkCsrf, onlyHere, (req, res) => {
   if (ENV_HOST) return res.redirect('/phone')
   const on = req.body.lan === '1'
-  if (on && !hasPassword()) {
-    const pw = String(req.body.password || '')
-    if (pw.length < 4) return res.status(400).send(errorPage('Pick a password of at least 4 characters.', '/phone'))
-    network.hash = hashPassword(pw)
-  }
   network.lan = on
   saveNetwork()
   res.set('Connection', 'close').redirect(303, '/phone?done=' + (on ? 'on' : 'off'))
   res.on('finish', () => setTimeout(listen, 200))
 })
 app.post('/phone/password', checkCsrf, onlyHere, (req, res) => {
+  if (ENV_PASSWORD) return res.redirect(303, '/phone')
   const pw = String(req.body.password || '')
-  if (ENV_PASSWORD || pw.length < 4) return res.status(400).send(errorPage('Pick a password of at least 4 characters.', '/phone'))
-  network.hash = hashPassword(pw)
+  if (req.body.remove === '1') delete network.hash
+  else if (pw.length < 4) return res.status(400).send(errorPage('Pick a password of at least 4 characters.', '/phone'))
+  else network.hash = hashPassword(pw)
   saveNetwork()
   sessions.clear(); saveSessions()
   res.redirect(303, '/phone?done=pw')
