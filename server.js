@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { SOURCE, VISIBLE } from './sources.js'
+import * as imdb from './imdb.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -24,6 +25,7 @@ const PORT = Number(process.env.PORT) || 8090
 const HOST = process.env.HOST || '127.0.0.1'
 const PASSWORD = process.env.PASSWORD || ''
 for (const d of [DATA, CACHE, TORRENTS, UPLOADS]) fs.mkdirSync(d, { recursive: true })
+imdb.init(DATA)
 
 // ------------------------------------------------------------------ storage
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return fallback } }
@@ -356,6 +358,12 @@ const ICON = {
   pulse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-5 4 10 2-5h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
+// IMDb rating for films and shows. Sources full of clips, footage and home video are left out,
+// since their titles mostly match unrelated films.
+const NO_IMDB = new Set(['nasa', 'commons-video', 'loc-films', 'peertube'])
+const ratingFor = i => (i.type === 'video' || i.type === 'auto') && !NO_IMDB.has(i.src || String(i.id).split('.')[1]) ? imdb.lookup(i) : null
+const fmtVotes = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n)
+
 // Poster card. A coloured placeholder with the title is drawn when there's no cover.
 function card (i, { pct, sub, square } = {}) {
   const cover = coverUrl(i)
@@ -363,7 +371,7 @@ function card (i, { pct, sub, square } = {}) {
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
   return `<a class="card${square ? ' square' : ''}" href="/item/${i.id}">
-    <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}
+    <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}${(r => r ? `<span class="rating" title="IMDb ${r.rating} · ${fmtVotes(r.votes)} votes">★ ${r.rating.toFixed(1)}</span>` : '')(ratingFor(i))}
     ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
     <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a>`
 }
@@ -503,9 +511,12 @@ app.get('/', (req, res) => {
     return f.dur ? `${fmtTime(f.dur - f.pos)} left` : f.pct ? `${Math.round(f.pct * 100)}% read` : ''
   }
   const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
+  const topRated = recent.map(i => ({ i, r: ratingFor(i) })).filter(x => x.r && x.r.rating >= 7 && x.r.votes >= 1000)
+    .sort((a, b) => b.r.rating - a.r.rating).slice(0, 20).map(x => x.i)
   res.send(page('Home', hero + `<div class="rows">
     ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
     ${row('Recently added', recent.slice(0, 20), null)}
+    ${row('Top rated', topRated, null)}
     ${row('Movies & TV', byType('video'), '/?type=video')}
     ${row('Music', byType('audio'), '/?type=audio')}
     ${row('Books', byType('book'), '/?type=book')}
@@ -691,8 +702,15 @@ app.get('/item/:id', async (req, res) => {
     ${saved ? `<form method="post" action="/item/${item.id}/delete">${csrfField}<button class="ghost small danger">${item.origin === 'upload' ? 'Delete upload' : 'Remove from library'}</button></form>` : ''}
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
-  const chips = extra => `<div class="chips"><span class="chip">${esc(typeLabel(item))}</span><span class="chip">${esc(originName(item))}</span>${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.year ? `<span class="chip">${esc(item.year.slice(0, 4))}</span>` : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${extra}</div>${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
+  const chips = extra => `<div class="chips"><span class="chip">${esc(typeLabel(item))}</span><span class="chip">${esc(originName(item))}</span>${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.year ? `<span class="chip">${esc(item.year.slice(0, 4))}</span>` : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${imdbChips}${extra}</div>${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
   const desc = item.description ? `<p class="desc">${esc(item.description)}</p>` : ''
+  const rating = ratingFor(item)
+  const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb"><b>IMDb</b> ★ ${rating.rating.toFixed(1)} <span>${fmtVotes(rating.votes)}</span></a>` +
+    `${rating.runtime ? `<span class="chip">${rating.runtime >= 60 ? Math.floor(rating.runtime / 60) + 'h ' : ''}${rating.runtime % 60}m</span>` : ''}${rating.genres.map(g => `<span class="chip">${esc(g)}</span>`).join('')}` : ''
+  const canRate = (item.type === 'video' || item.type === 'auto') && imdb.status().state === 'ready'
+  const imdbFix = canRate ? `<details class="imdb-fix"><summary>${rating ? `Matched to “${esc(rating.title)}” (${rating.year || '?'}, ${esc(rating.type)}). Wrong?` : 'No IMDb rating found. Set it?'}</summary>
+    <form method="post" action="/item/${item.id}/imdb" class="inline-form">${csrfField}<input name="imdb" placeholder="IMDb link or tt1234567, or “none”" aria-label="IMDb link or ID">
+    <button class="small">Save</button>${imdb.hasOverride(item.id) ? '<button class="ghost small" name="imdb" value="">Back to automatic</button>' : ''}</form></details>` : ''
 
   if (isTorrent) {
     // Don't block the page on metadata: show a waiting page that refreshes itself.
@@ -732,7 +750,7 @@ app.get('/item/:id', async (req, res) => {
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   res.send(page(item.title, itemHero(item, `${chips(`${rows.length > 1 ? `<span class="chip">${rows.length} files</span>` : ''}${total ? `<span class="chip">${fmtBytes(total)}</span>` : ''}${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
     ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${saveBtn}</div>`) +
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${saveBtn}</div>${imdbFix}`) +
     `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${actions}</div>`))
 })
 
@@ -961,6 +979,14 @@ app.post('/item/:id/save', checkCsrf, async (req, res) => {
   res.redirect(`/item/${item.id}`)
 })
 
+app.post('/item/:id/imdb', checkCsrf, (req, res) => {
+  if (!find(req.params.id)) return res.status(404).send(page('Not found', '<p class="empty">That item is gone.</p>'))
+  try { imdb.setOverride(req.params.id, req.body.imdb) } catch (e) { return res.status(400).send(page('IMDb', `<div class="narrow-page"><p class="error">${esc(e.message)}</p><a class="btn" href="/item/${req.params.id}">Back</a></div>`)) }
+  res.redirect(`/item/${req.params.id}`)
+})
+
+app.post('/imdb/refresh', checkCsrf, (req, res) => { imdb.refresh(); res.redirect('/status') })
+
 // Cache what sources return for a while so browsing stays quick
 const found = new Map() // key -> { at, results, error }
 async function searchSource (src, q) {
@@ -979,7 +1005,7 @@ async function searchSource (src, q) {
   return entry
 }
 
-const asItem = r => ({ id: remoteId(r.src, r.rid), title: r.title, type: r.type, poster: r.poster })
+const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0] })
 const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square })
 
 app.get('/discover', async (req, res) => {
@@ -1028,6 +1054,8 @@ app.get('/status', (req, res) => {
     <h2>Active torrents</h2>
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}
+    <h2>IMDb ratings</h2><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
+    ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}
     <h2>Library</h2><p class="muted">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} books · ${count('other') + count('auto')} other · ${folders.length} folder(s) watched</p></div>`,
   { refresh: 5, nav: 'status' }))
 })

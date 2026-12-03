@@ -60,6 +60,21 @@ library** to keep them on your shelves. No accounts or API keys are needed.
 The Internet Archive lets anyone upload, so a few items there may not be
 properly licensed. Each item page links to its source page.
 
+## IMDb ratings
+
+Movies and shows get their IMDb rating, runtime and genres: a ★ badge on posters, chips on the
+item page, and a **Top rated** row on the home page. The data comes from IMDb's own
+[data files](https://developer.imdb.com/non-commercial-datasets/), which IMDb allows for personal,
+non-commercial use, so no account or key is needed.
+
+- On first start the app downloads them (about 240 MB) and keeps a 20 MB index in `data/imdb.json`.
+  It refreshes itself once a week, or press **Refresh now** on the Status page.
+  The rebuild takes under a minute but briefly uses about 1 GB of memory.
+- Matching uses the title and year, also from release names like `Night.of.the.Living.Dead.1968.720p`.
+  If a film gets the wrong rating or none, open it, click **Wrong?** and paste its IMDb link
+  (or type `none` to hide the rating).
+- Set `IMDB=off` to turn this off.
+
 ## Adding things
 
 Go to **Add**:

@@ -213,3 +213,14 @@ code { background: var(--bg3); padding: 1px 6px; border-radius: 4px; }
 @media (max-width: 760px) { .shelf-head .muted { display: none; } .discover-search { border-radius: 14px; } }
 a.link { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 760px) { .source-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--pad)); margin-right: calc(-1 * var(--pad)); padding: 0 var(--pad); } .source-chips::-webkit-scrollbar { display: none; } .discover-head > .muted { font-size: .9rem; } }
+
+/* IMDb ratings */
+.rating { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.72); color: #f5c518; font-size: .72rem; font-weight: 800; padding: 2px 7px; border-radius: 4px; backdrop-filter: blur(4px); }
+.chip.imdb { background: #f5c518; border-color: #f5c518; color: #000; font-weight: 700; text-decoration: none; }
+.chip.imdb b { font-weight: 900; margin-right: 2px; }
+.chip.imdb span { font-weight: 500; opacity: .7; margin-left: 2px; }
+.imdb-fix { margin-top: 14px; font-size: .82rem; color: var(--muted); }
+.imdb-fix summary { cursor: pointer; width: fit-content; }
+.imdb-fix summary:hover { color: var(--fg); }
+.imdb-fix .inline-form { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.imdb-fix input { flex: 1 1 220px; max-width: 340px; }
