@@ -6,7 +6,12 @@ the whole download. It also plays your own music, videos and ebooks.
 
 ## Run it
 
-Needs Node.js 22 or newer.
+Needs [Node.js](https://nodejs.org) 22 or newer (the LTS download), and ffmpeg for subtitles.
+
+**Easiest:** double-click `start-windows.bat` (Windows) or `start-mac.command` (Mac). The first
+time it installs everything (a few minutes), then opens the app in your browser.
+
+Or from a terminal in this folder:
 
     npm install
     npm start
@@ -59,6 +64,13 @@ library** to keep them on your shelves. No accounts or API keys are needed.
 
 The Internet Archive lets anyone upload, so a few items there may not be
 properly licensed. Each item page links to its source page.
+
+## My List
+
+Press the bookmark on any poster, or **My List** on a title's page, to save it for later. This works
+for your own files and for anything in Discover. Saved titles show up in **My List** in the menu and
+as a row on the home page; ones you've finished drop off the home row. The list page has the same
+sorting and filters as the rest of the app.
 
 ## Subtitles
 

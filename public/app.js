@@ -42,3 +42,47 @@ document.querySelectorAll('[data-subs-poll]').forEach(function (el) {
     }).catch(function () {})
   }, 3000)
 })
+
+// Save to / remove from My List (poster buttons and the button on a title's page)
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest('[data-wl]')
+  if (!btn) return
+  e.preventDefault()
+  var token = (document.querySelector('meta[name=csrf]') || {}).content
+  var id = btn.getAttribute('data-wl')
+  var snap = {}
+  try { snap = JSON.parse(btn.getAttribute('data-snap') || '{}') } catch (err) {}
+  var want = btn.getAttribute('aria-pressed') !== 'true'
+  btn.disabled = true
+  fetch('/api/watchlist', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify({ id: id, saved: want, snap: snap }) })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json() })
+    .then(function (res) {
+      // update every button for this title on the page
+      document.querySelectorAll('[data-wl]').forEach(function (b) {
+        if (b.getAttribute('data-wl') !== id) return
+        b.setAttribute('aria-pressed', String(res.saved))
+        b.classList.toggle('on', res.saved)
+        var title = (b.getAttribute('aria-label') || '').split(': ').slice(1).join(': ')
+        if (b.classList.contains('wl-big')) {
+          b.innerHTML = (res.saved ? WL_ICON_ON + ' On My List' : WL_ICON + ' My List')
+        } else {
+          b.innerHTML = res.saved ? WL_ICON_ON : WL_ICON
+          b.setAttribute('aria-label', (res.saved ? 'Remove from My List: ' : 'Save to My List: ') + title)
+          b.title = res.saved ? 'On My List' : 'Save to My List'
+        }
+      })
+      toast(res.saved ? 'Saved to My List' : 'Removed from My List')
+    })
+    .catch(function () { toast('Couldn’t update My List') })
+    .finally(function () { btn.disabled = false })
+})
+var WL_PATH = '<path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" '
+var WL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true">' + WL_PATH + 'fill="none"/></svg>'
+var WL_ICON_ON = '<svg viewBox="0 0 24 24" aria-hidden="true">' + WL_PATH + 'fill="currentColor"/></svg>'
+function toast (text) {
+  var t = document.getElementById('toast')
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t) }
+  t.textContent = text
+  t.classList.add('show')
+  clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show') }, 1800)
+}

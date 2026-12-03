@@ -33,6 +33,11 @@ const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, '
 let catalog = readJson(CATALOG, [])
 let folders = readJson(FOLDERS, [])
 const save = () => { fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2)); autoSubsSoon() }
+// My List: things saved to watch later. Online items keep a snapshot so the list shows without fetching.
+const WATCHLIST = path.join(DATA, 'watchlist.json')
+let watchlist = readJson(WATCHLIST, []) // [{ id, at, title, poster, type, src, year }]
+const saveWatchlist = () => fs.writeFileSync(WATCHLIST, JSON.stringify(watchlist))
+const onList = id => watchlist.some(w => w.id === id)
 const PROGRESS = path.join(DATA, 'progress.json')
 let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
 let progressTimer
@@ -356,6 +361,8 @@ const ICON = {
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5v13L15 12zM17 5.5h2v13h-2z" fill="currentColor"/></svg>',
+  bookmark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  bookmarked: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   pulse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-5 4 10 2-5h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
@@ -372,11 +379,14 @@ const PRIOR = 6.4
 const PRIOR_VOTES = 3000
 const score = r => r ? (r.votes * r.rating + PRIOR_VOTES * PRIOR) / (r.votes + PRIOR_VOTES) : null
 const yearOf = (i, r) => Number(String(i.year || '').slice(0, 4)) || imdb.parseRelease(i.title).year || r?.year || null
+// How far into an item you are, for the bar on its poster (nothing once finished)
+const progressPct = i => { const p = progress[i.id]; const v = p ? filePct(p.files?.[p.idx]) : 0; return v > 0 && v < 0.95 ? v : undefined }
 const watched = i => Object.values(progress[i.id]?.files || {}).some(f => filePct(f) >= 0.95)
 // comparators that always put missing values last
 const desc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : y - x }
 const asc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : x - y }
 const SORTS = {
+  saved: ['Recently saved', desc(x => x.i.savedAt)],
   best: ['Best first', desc(x => x.s)],
   rating: ['Highest rated', desc(x => x.r?.rating)],
   popular: ['Most popular', desc(x => x.r?.votes)],
@@ -444,10 +454,12 @@ function card (i, { pct, sub, square } = {}) {
   const art = cover
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
-  return `<a class="card${square ? ' square' : ''}" href="/item/${i.id}">
+  const saved = onList(i.id)
+  const wl = i.live ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
+  return `<div class="card-box">${wl}<a class="card${square ? ' square' : ''}" href="/item/${i.id}">
     <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}${(r => r ? `<span class="rating" title="IMDb ${r.rating} · ${fmtVotes(r.votes)} votes">★ ${r.rating.toFixed(1)}</span>` : '')(ratingFor(i))}
     ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
-    <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a>`
+    <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a></div>`
 }
 
 // Square covers only when the whole row is music/books, so rows stay even
@@ -464,7 +476,7 @@ const page = (title, body, { refresh, scripts = [], bare = false, nav = '', cls 
 <link rel="stylesheet" href="/static/style.css"></head><body class="${cls}">
 ${bare ? '' : `<header class="topbar"><a class="brand" href="/"><b>▶</b> Stream</a>
 <nav class="links">${[['', 'Home'], ['video', 'Movies & TV'], ['audio', 'Music'], ['book', 'Books']].map(([t, l]) =>
-    `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
+    `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/list"${nav === 'list' ? ' class="on"' : ''}>My List</a><a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
 <form class="find" action="/" method="get">${ICON.search}<input name="q" placeholder="Search" aria-label="Search your library"></form>
 <a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
@@ -551,6 +563,10 @@ app.get('/', (req, res) => {
   const q = (req.query.q || '').toString().trim()
   const type = TYPES.includes(req.query.type) ? req.query.type : ''
 
+  if (!catalog.length && watchlist.length && !q && !type) {
+    return res.send(page('Home', `<div class="rows" style="padding-top:24px">${row('My List', listItems(), '/list')}</div>
+      <div class="empty-hero small"><p class="muted">Your library is empty. Saved online titles stream straight from their source.</p><div class="btns" style="justify-content:center"><a class="btn" href="/add">${ICON.plus} Add your own</a></div></div>`, { nav: 'home' }))
+  }
   if (!catalog.length) {
     return res.send(page('Home', `<div class="empty-hero"><h1>Your library is empty</h1>
       <p>Add a folder of your own music, videos or books, or import torrents from a page or feed.</p>
@@ -597,6 +613,7 @@ app.get('/', (req, res) => {
   const topRated = best.filter(e => e.r.rating >= 7 && e.r.votes >= 1000).slice(0, 20).map(e => e.i)
   res.send(page('Home', hero + `<div class="rows">
     ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
+    ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
     ${row('Recently added', recent.slice(0, 20), null)}
     ${row('Top rated', topRated, null)}
     ${row('Movies & TV', rankItems(recent.filter(i => i.type === 'video'), {}, { sorts: ['best'], defaultSort: 'best' }).list.slice(0, 30).map(e => e.i), '/?type=video')}
@@ -857,10 +874,11 @@ app.get('/item/:id', async (req, res) => {
   }).join('')
 
   const resumeLabel = item.live ? 'Listen live' : resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : item.type === 'book' ? 'Read' : 'Play'
+  const listBtn = item.live ? '' : `<button type="button" class="btn wl-big${onList(item.id) ? ' on' : ''}" data-wl="${esc(item.id)}" data-snap="${esc(JSON.stringify({ title: item.title, poster: item.poster || '', type: item.type, src: item.src || '', year: item.year || '' }))}" aria-pressed="${onList(item.id)}">${onList(item.id) ? ICON.bookmarked + ' On My List' : ICON.bookmark + ' My List'}</button>`
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   res.send(page(item.title, itemHero(item, `${chips(`${rows.length > 1 ? `<span class="chip">${rows.length} files</span>` : ''}${total ? `<span class="chip">${fmtBytes(total)}</span>` : ''}${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
     ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${saveBtn}</div>${imdbFix}`) +
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${saveBtn}</div>${imdbFix}`) +
     `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${subsPanel(item, files, media)}${actions}</div>`))
 })
 
@@ -875,6 +893,43 @@ app.get('/item/:id/start', async (req, res) => {
 })
 
 // Save where you are (shared across all your devices)
+// Save to / remove from My List
+app.post('/api/watchlist', express.json({ limit: '4kb' }), (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const id = String(req.body?.id || '')
+  const known = find(id)
+  if (!known && !/^r\.[a-z-]+\.[A-Za-z0-9_-]+$/.test(id)) return res.sendStatus(400)
+  const want = typeof req.body.saved === 'boolean' ? req.body.saved : !onList(id)
+  watchlist = watchlist.filter(w => w.id !== id)
+  if (want) {
+    const snap = known || req.body.snap || {}
+    const str = (v, n) => String(v ?? '').slice(0, n)
+    watchlist.unshift({
+      id, at: Date.now(), title: str(snap.title, 300) || 'Untitled', type: ['video', 'audio', 'book', 'other', 'auto'].includes(snap.type) ? snap.type : 'other',
+      poster: /^(https?:\/\/|\/cover\/)/.test(snap.poster || '') ? str(snap.poster, 1000) : '', src: str(snap.src, 40), year: str(snap.year, 10)
+    })
+  }
+  saveWatchlist()
+  res.json({ saved: want, count: watchlist.length })
+})
+
+// The list itself. Entries for library items use the live item, so titles and covers stay current.
+const listItems = () => watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } })
+
+app.get('/list', (req, res) => {
+  const items = listItems()
+  const videoish = items.some(i => i.type === 'video' || i.type === 'auto')
+  const rk = rankItems(items, req.query, { sorts: ['saved', ...(videoish ? ['best', 'rating'] : []), 'newest', 'oldest', 'title'], defaultSort: 'saved', rated: videoish, library: true })
+  const done = i => watched(i) ? 'Watched' : ''
+  res.send(page('My List', `<div class="browse"><h1>My List</h1>
+    <p class="muted">${items.length ? `${items.length} saved to watch later` : ''}</p>
+    ${items.length > 1 ? filterBar('/list', {}, rk) : ''}
+    ${rk.list.length ? `<div class="grid">${rk.list.map(e => card(e.i, { square: allSquare(rk.list.map(x => x.i)), sub: done(e.i), pct: progressPct(e.i) })).join('')}</div>`
+      : items.length ? '<p class="empty">Nothing matches these filters.</p>'
+        : `<div class="empty-hero small"><p>Nothing saved yet.</p><p class="muted">Press ${ICON.bookmark.replace('<svg', '<svg class="inline-icon"')} on any poster, or <b>My List</b> on a title’s page, to save it for later.</p>
+          <div class="btns" style="justify-content:center"><a class="btn primary" href="/discover">${ICON.search} Find something in Discover</a></div></div>`}</div>`, { nav: 'list', scripts: ['/static/progress.js'] }))
+})
+
 app.post('/api/progress', express.json({ limit: '4kb' }), (req, res) => {
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
   const { id, idx, pos, dur, cfi, pct } = req.body || {}
@@ -1081,6 +1136,7 @@ app.post('/item/:id/delete', checkCsrf, async (req, res) => {
     if (item.origin === 'upload' && path.dirname(item.dir) === UPLOADS) fs.rmSync(item.dir, { recursive: true, force: true })
     catalog = catalog.filter(i => i.id !== item.id)
     subs.removeItem(item.id)
+    if (item.origin !== 'remote') { watchlist = watchlist.filter(w => w.id !== item.id); saveWatchlist() }
     delete progress[item.id]
     save(); saveProgress()
   }
