@@ -36,14 +36,20 @@ Or from a terminal in this folder:
 Then open http://127.0.0.1:8090 in your browser. Use `PORT=9000 npm start` for a
 different port.
 
-### Use it from your phone, TV or other computers at home
+### Use it on your phone, tablet or TV
 
-    HOST=0.0.0.0 PASSWORD=pick-something npm start
+1. On the computer running Stream, click **Phone** (top right).
+2. Pick a password and press **Turn on phone access**.
+3. **Windows** may ask "Allow Node.js through the firewall?". Tick **Private networks** and press **Allow**.
+4. On your phone, join the same Wi-Fi, open the camera and point it at the QR code.
+   Or type the address shown, like `http://192.168.1.20:8090`.
 
-It prints the address to use, like `http://192.168.1.20:8090`. Only devices on
-your home network can connect; anything from the internet is refused. The
-password is optional but recommended so not everyone on your Wi-Fi can use it.
-(On Windows PowerShell: `$env:HOST="0.0.0.0"; $env:PASSWORD="..."; npm start`.)
+The phone asks for the password once and then remembers it. The computer itself never asks.
+Only devices on your home network can connect; anything from the internet is refused.
+If the phone can't open it, the Phone page lists the usual fixes (firewall, Wi-Fi set to Private,
+guest networks). Tip: "Add to Home Screen" in the phone's browser gives you an app icon.
+
+(Old way, still works: start with `HOST=0.0.0.0 PASSWORD=... npm start`. These override the Phone page.)
 
 ## Discover: free online libraries
 

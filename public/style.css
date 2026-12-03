@@ -287,3 +287,17 @@ video::cue { background: rgba(0,0,0,.75); font-size: 1.05em; line-height: 1.35; 
 .hero-bg.wide { filter: none; opacity: .55; background-position: center 25%; }
 .credits { margin-top: 2px; }
 .source-note { margin-top: -6px; }
+
+/* Phone page */
+.note { background: rgba(70,180,110,.15); border: 1px solid rgba(70,180,110,.4); border-radius: 10px; padding: 10px 14px; }
+.small { font-size: .88rem; }
+.qr-list { display: flex; flex-wrap: wrap; gap: 18px; margin: 18px 0; }
+.qr-card { display: flex; flex-direction: column; align-items: center; gap: 10px; background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.qr-card .qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }
+.qr-card .qr svg { width: 100%; height: 100%; display: block; }
+.qr-card a { font-weight: 600; font-size: 1.05rem; }
+.phone-form { padding-top: 16px; }
+.phone-form label { display: block; margin-bottom: 6px; }
+.help li { margin: 8px 0; line-height: 1.5; }
+pre.copy { white-space: pre-wrap; word-break: break-all; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: .85rem; user-select: all; }
+details.panel summary { cursor: pointer; padding: 12px 0 4px; }

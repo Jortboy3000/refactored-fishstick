@@ -1,6 +1,6 @@
 // Torrent Stream: a personal media app. Streams video, audio and books from
 // torrents and from your own files. By default it only listens on this
-// computer; set HOST=0.0.0.0 to use it from other devices on your home network.
+// computer, unless you turn on phone access (Phone page) or set HOST=0.0.0.0.
 import express from 'express'
 import multer from 'multer'
 import WebTorrent from 'webtorrent'
@@ -15,6 +15,7 @@ import { SOURCE, VISIBLE } from './sources.js'
 import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
 import * as art from './artwork.js'
+import QRCode from 'qrcode'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -24,9 +25,26 @@ const UPLOADS = path.join(DATA, 'uploads')
 const CATALOG = path.join(DATA, 'catalog.json')
 const FOLDERS = path.join(DATA, 'folders.json')
 const PORT = Number(process.env.PORT) || 8090
-const HOST = process.env.HOST || '127.0.0.1'
-const PASSWORD = process.env.PASSWORD || ''
+const ENV_HOST = process.env.HOST || ''
+const ENV_PASSWORD = process.env.PASSWORD || ''
 for (const d of [DATA, CACHE, TORRENTS, UPLOADS]) fs.mkdirSync(d, { recursive: true })
+// Phone access: set on the Phone page and kept in data/network.json (HOST / PASSWORD settings win if given)
+const NETWORK = path.join(DATA, 'network.json')
+let network = (() => { try { return JSON.parse(fs.readFileSync(NETWORK, 'utf8')) } catch { return {} } })() // { lan, hash }
+const lanOn = () => (ENV_HOST ? !['127.0.0.1', 'localhost', '::1'].includes(ENV_HOST) : !!network.lan)
+const listenHost = () => ENV_HOST || (network.lan ? '0.0.0.0' : '127.0.0.1')
+const hasPassword = () => !!(ENV_PASSWORD || network.hash)
+function hashPassword (pw) {
+  const salt = crypto.randomBytes(16)
+  return 'scrypt$' + salt.toString('hex') + '$' + crypto.scryptSync(pw, salt, 32).toString('hex')
+}
+function checkPassword (pw) {
+  if (ENV_PASSWORD) return crypto.timingSafeEqual(crypto.createHash('sha256').update(pw).digest(), crypto.createHash('sha256').update(ENV_PASSWORD).digest())
+  const [, salt, hex] = String(network.hash || '').split('$')
+  if (!salt || !hex) return false
+  return crypto.timingSafeEqual(crypto.scryptSync(pw, Buffer.from(salt, 'hex'), 32), Buffer.from(hex, 'hex'))
+}
+const saveNetwork = () => fs.writeFileSync(NETWORK, JSON.stringify(network))
 imdb.init(DATA)
 
 // ------------------------------------------------------------------ storage
@@ -364,6 +382,7 @@ const typeLabel = i => SOURCE_TYPE[i.src] || TYPE_LABEL[i.type]
 const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 360
 
 const ICON = {
+  phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
@@ -488,8 +507,9 @@ ${bare ? '' : `<header class="topbar"><a class="brand" href="/"><b>▶</b> Strea
     `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/list"${nav === 'list' ? ' class="on"' : ''}>My List</a><a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
 <form class="find" action="/" method="get">${ICON.search}<input name="q" placeholder="Search" aria-label="Search your library"></form>
 <a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
+<a class="icon-btn${nav === 'phone' ? ' on' : ''}" href="/phone" title="Use on your phone">${ICON.phone}<span>Phone</span></a>
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
-${PASSWORD ? `<form method="post" action="/logout" class="inline">${csrfField}<button class="ghost small">Log out</button></form>` : ''}</header>`}
+</header>`}
 <main>${body}</main><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
 
 const csrf = crypto.randomBytes(16).toString('hex') // one token per server run; blocks cross-site form posts
@@ -522,8 +542,12 @@ app.use((req, res, next) => {
 app.use('/static', express.static(path.join(ROOT, 'public')))
 app.use(express.urlencoded({ extended: false, limit: '512kb' }))
 
-// Optional password (set PASSWORD=...). Sessions last until the server restarts.
-const sessions = new Set()
+// Password for other devices (set on the Phone page, or PASSWORD=...). This computer itself never needs it.
+// Logins are remembered (as hashes in data/sessions.json) until you log out or change the password.
+const SESSIONS = path.join(DATA, 'sessions.json')
+const tokenHash = t => crypto.createHash('sha256').update(String(t)).digest('hex')
+const sessions = new Set((() => { try { return JSON.parse(fs.readFileSync(SESSIONS, 'utf8')) } catch { return [] } })())
+const saveSessions = () => fs.writeFileSync(SESSIONS, JSON.stringify([...sessions]))
 const INTERNAL = crypto.randomBytes(24).toString('hex') // lets the subtitle maker (ffmpeg) read streams
 const internal = req => isLoopback(req.socket.remoteAddress) && typeof req.headers['x-internal'] === 'string' && sameSecret(req.headers['x-internal'], INTERNAL)
 const loginFails = new Map()
@@ -536,16 +560,17 @@ app.post('/login', (req, res) => {
   const ip = req.socket.remoteAddress
   const fails = (loginFails.get(ip) || []).filter(t => Date.now() - t < 5 * 60_000)
   if (fails.length >= 5) return res.status(429).send(errorPage('Too many tries. Wait 5 minutes.', '/login'))
-  if (!PASSWORD || !sameSecret(String(req.body.password || ''), PASSWORD)) {
+  if (!hasPassword() || !checkPassword(String(req.body.password || ''))) {
     loginFails.set(ip, [...fails, Date.now()])
     return res.status(401).send(errorPage('Wrong password.', '/login'))
   }
   const token = crypto.randomBytes(24).toString('hex')
-  sessions.add(token)
+  sessions.add(tokenHash(token))
+  saveSessions()
   res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
 })
 app.use((req, res, next) => {
-  if (!PASSWORD || sessions.has(cookie(req).ts_session) || internal(req)) return next()
+  if (!hasPassword() || isLoopback(req.socket.remoteAddress) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req)) return next()
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
@@ -555,7 +580,8 @@ app.use('/vendor/jszip.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node
 const checkCsrf = (req, res, next) => (req.body?.csrf === csrf ? next() : res.status(403).send(page('Error', '<p>Form expired. Go back and reload the page.</p>')))
 
 app.post('/logout', checkCsrf, (req, res) => {
-  sessions.delete(cookie(req).ts_session)
+  sessions.delete(tokenHash(cookie(req).ts_session))
+  saveSessions()
   res.set('Set-Cookie', 'ts_session=; Max-Age=0; Path=/').redirect('/login')
 })
 
@@ -1425,9 +1451,74 @@ var artTimer
 function artworkSoon () { clearTimeout(artTimer); artTimer = setTimeout(() => art.request([...catalog.map(i => i.id), ...watchlist.map(w => w.id)]), 4000) }
 artworkSoon()
 
+// ------------------------------------------------------------------ phone
+const qr = url => QRCode.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
+app.get('/phone', async (req, res) => {
+  const urls = lanOn() ? lanUrls() : []
+  const here = isLoopback(req.socket.remoteAddress)
+  const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: 'Password changed. Other devices need to log in again.' }[req.query.done] || ''
+  const codes = await Promise.all(urls.map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
+  const fixed = !!ENV_HOST
+  res.send(page('Phone', `<div class="narrow-page"><h1>Use it on your phone</h1>
+    ${msg ? `<p class="note">${esc(msg)}</p>` : ''}
+    ${lanOn()
+      ? `${urls.length ? `<p>On your phone, connect to the <b>same Wi-Fi</b> as this computer, open the camera and point it at the code.
+           Or type the address into the phone's browser.</p><div class="qr-list">${codes.join('')}</div>
+           <p class="muted small">Tip: in the phone's browser use “Add to Home Screen” to get an app icon.</p>`
+         : '<p>Phone access is on, but this computer doesn’t seem to be on a home network right now.</p>'}`
+      : '<p>Right now Stream only opens on this computer. Turn on phone access to watch on your phone, tablet or TV browser. Only devices on your home network can connect; the internet can’t.</p>'}
+    ${fixed
+      ? `<p class="muted">Phone access is set by the HOST setting when Stream starts (HOST=${esc(ENV_HOST)}).</p>`
+      : here
+        ? `<form method="post" action="/phone" class="panel phone-form">${csrfField}
+            ${lanOn()
+              ? `<input type="hidden" name="lan" value="0"><button class="ghost">Turn phone access off</button>`
+              : `<input type="hidden" name="lan" value="1">
+                 ${hasPassword() ? '' : `<label>Pick a password<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
+                 <p class="muted small">Your phone asks for it once. This computer never does.</p>`}
+                 <button class="primary">Turn on phone access</button>`}
+          </form>`
+        : `<p class="muted">Change these settings on the computer Stream runs on.</p>
+           ${hasPassword() ? `<form method="post" action="/logout">${csrfField}<button class="ghost">Log out on this device</button></form>` : ''}`}
+    ${here && !ENV_PASSWORD && hasPassword() ? `<details class="panel"><summary>Change password</summary>
+        <form method="post" action="/phone/password">${csrfField}<label>New password<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
+        <button class="ghost small">Save</button></form></details>` : ''}
+    ${lanOn() && here ? `<h2>Phone can’t open it?</h2><ul class="help">
+      <li>Make sure the phone is on the same Wi-Fi, not mobile data.</li>
+      <li><b>Windows:</b> when it asked “Allow Node.js through the firewall?”, it needed <b>Allow</b> with <b>Private networks</b> ticked.
+        If you missed that, open PowerShell <b>as administrator</b> and run:
+        <pre class="copy">New-NetFirewallRule -DisplayName "Stream" -Direction Inbound -Protocol TCP -LocalPort ${PORT} -Action Allow -Profile Private</pre></li>
+      <li><b>Windows:</b> your Wi-Fi must be a <b>Private</b> network: Settings → Network &amp; internet → Wi-Fi → your network → Private network.</li>
+      <li><b>Mac:</b> if it asks whether node may accept incoming connections, choose Allow.</li>
+      <li>Some routers keep devices apart (“guest network” or “AP/client isolation”). Use the main Wi-Fi.</li></ul>` : ''}
+  </div>`, { nav: 'phone' }))
+})
+const onlyHere = (req, res, next) => (isLoopback(req.socket.remoteAddress) ? next() : res.status(403).send(errorPage('Change this on the computer Stream runs on.', '/phone')))
+app.post('/phone', checkCsrf, onlyHere, (req, res) => {
+  if (ENV_HOST) return res.redirect('/phone')
+  const on = req.body.lan === '1'
+  if (on && !hasPassword()) {
+    const pw = String(req.body.password || '')
+    if (pw.length < 4) return res.status(400).send(errorPage('Pick a password of at least 4 characters.', '/phone'))
+    network.hash = hashPassword(pw)
+  }
+  network.lan = on
+  saveNetwork()
+  res.set('Connection', 'close').redirect(303, '/phone?done=' + (on ? 'on' : 'off'))
+  res.on('finish', () => setTimeout(listen, 200))
+})
+app.post('/phone/password', checkCsrf, onlyHere, (req, res) => {
+  const pw = String(req.body.password || '')
+  if (ENV_PASSWORD || pw.length < 4) return res.status(400).send(errorPage('Pick a password of at least 4 characters.', '/phone'))
+  network.hash = hashPassword(pw)
+  saveNetwork()
+  sessions.clear(); saveSessions()
+  res.redirect(303, '/phone?done=pw')
+})
+
 // ------------------------------------------------------------------ start
 // The subtitle maker reads local files directly and everything else through our own stream URL
-const selfHost = ['0.0.0.0', '::', '127.0.0.1', 'localhost'].includes(HOST) ? '127.0.0.1' : HOST
+const selfHost = !ENV_HOST || ['0.0.0.0', '::', '127.0.0.1', 'localhost'].includes(ENV_HOST) ? '127.0.0.1' : ENV_HOST
 subs.init(DATA, {
   async resolve (id) {
     const item = await getItem(id).catch(() => null)
@@ -1447,14 +1538,34 @@ subs.init(DATA, {
 // Pick up new files in your folders on startup
 for (const f of folders) scanFolder(f)
 
-app.listen(PORT, HOST, () => {
-  console.log(`Torrent Stream running at http://127.0.0.1:${PORT}`)
-  if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
-    for (const addrs of Object.values(os.networkInterfaces())) {
-      for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on your network: http://${a.address}:${PORT}`)
-    }
-    if (!PASSWORD) console.log('  Tip: set PASSWORD=... so not everyone on your Wi-Fi can use it.')
+// Addresses other devices on your network can use, home Wi-Fi ones (192.168…) first
+function lanUrls () {
+  const out = []
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (/vethernet|wsl|docker|virtualbox|vmware|hyper-v|loopback|tailscale|zerotier/i.test(name)) continue
+    for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal && isPrivate(a.address) && !a.address.startsWith('169.254.')) out.push(`http://${a.address}:${PORT}`)
   }
-})
+  return out.sort((a, b) => (b.includes('//192.168.') - a.includes('//192.168.')))
+}
+
+let server = null
+function listen () {
+  const host = listenHost()
+  const start = () => {
+    server = app.listen(PORT, host, () => {
+      console.log(`Stream running at http://127.0.0.1:${PORT}`)
+      if (lanOn()) for (const u of lanUrls()) console.log(`  on your phone (same Wi-Fi): ${u}`)
+      else console.log('  To use it on your phone, open the Phone page.')
+    })
+    server.on('error', e => { console.log(`Couldn't start on port ${PORT}: ${e.message}`); if (e.code === 'EADDRINUSE') process.exit(1) })
+  }
+  if (!server) return start()
+  // Switching phone access on/off: stop listening and start again on the new address.
+  // Playing videos are cut off briefly; the player picks up again.
+  server.close()
+  server.closeAllConnections()
+  server.once('close', start)
+}
+listen()
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => client.destroy(() => process.exit(0)))
