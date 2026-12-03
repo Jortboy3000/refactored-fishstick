@@ -725,12 +725,12 @@ app.get('/item/:id', async (req, res) => {
     return `<li${prog?.idx === idx ? ' class="current"' : ''}><a href="/item/${item.id}/view/${idx}">
       <span class="num">${pct >= 0.95 ? '✓' : n + 1}</span>
       <span class="ep"><span class="ep-title">${esc(name)}</span>${folder}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span>
-      <span class="muted small">${k === 'other' ? 'download · ' : ''}${fmtBytes(f.length)}${isTorrent && f.progress > 0 ? ` · ${Math.round(f.progress * 100)}% cached` : ''}</span></a></li>`
+      <span class="muted small">${k === 'other' ? 'download · ' : ''}${f.length ? fmtBytes(f.length) : ''}${isTorrent && f.progress > 0 ? ` · ${Math.round(f.progress * 100)}% cached` : ''}</span></a></li>`
   }).join('')
 
   const resumeLabel = item.live ? 'Listen live' : resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : item.type === 'book' ? 'Read' : 'Play'
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
-  res.send(page(item.title, itemHero(item, `${chips(`<span class="chip">${files.length} file${files.length === 1 ? '' : 's'}</span><span class="chip">${fmtBytes(total)}</span>${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
+  res.send(page(item.title, itemHero(item, `${chips(`${rows.length > 1 ? `<span class="chip">${rows.length} files</span>` : ''}${total ? `<span class="chip">${fmtBytes(total)}</span>` : ''}${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
     ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
     ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${saveBtn}</div>`) +
     `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${actions}</div>`))

@@ -32,12 +32,23 @@ time. Anything can be played instantly or added to your library:
 |---|---|
 | Archive films | Feature films, cartoons, sci-fi/horror, noir from the Internet Archive |
 | Archive TV & video | Classic TV, documentaries, Prelinger films, newsreels |
+| Silent films | Chaplin, Keaton, Lloyd and the rest of the silent era |
+| NASA | Launches, missions and documentaries (public domain) |
+| Wikimedia video | Public-domain and Creative Commons video from Wikimedia Commons |
+| Library of Congress films | Early cinema, newsreels and oral histories |
 | PeerTube | Videos from hundreds of independent PeerTube servers |
 | Archive music & concerts | Live concerts, 78rpm records, netlabel albums |
+| Audius | Music shared free by independent artists |
+| ccMixter | Creative Commons music, remixes and instrumentals |
+| Library of Congress audio | Historic recordings, including the National Jukebox |
+| Wikimedia audio | Recordings, speeches and music from Wikimedia Commons |
 | Live radio | 50,000+ internet radio stations (Radio Browser) |
+| SomaFM | Dozens of ad-free, listener-supported radio channels |
 | Podcasts | The Apple Podcasts directory; episodes come from each show's feed |
+| Old-time radio | Radio dramas, comedies and mysteries from the 1930s–50s |
 | LibriVox audiobooks | Free public-domain audiobooks |
 | Project Gutenberg | 75,000+ classic ebooks (uses the Archive's copy if Gutenberg is down) |
+| Open Library | Millions of books; only freely readable copies are shown as playable |
 | Archive books | Millions of EPUB books from the Internet Archive |
 | Openverse | Creative Commons music and sounds (may refuse anonymous use at busy times) |
 

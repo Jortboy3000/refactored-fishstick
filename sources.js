@@ -28,6 +28,8 @@ const safeName = s => String(s || 'file').replace(/[\\/:*?"<>|\0]+/g, ' ').repla
 const IA = 'https://archive.org'
 const iaCover = id => `${IA}/services/img/${encodeURIComponent(id)}`
 
+const RIP_RE = /\b(dvd ?rip|br ?rip|web ?rip|web-?dl|hd ?rip|bluray|x26[45]|h\.?26[45]|xvid|hevc|720p|1080p|2160p|hdtv|camrip|hdcam|yify|rarbg)\b/i
+
 function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc' }) {
   return {
     key, name, blurb, type,
@@ -37,7 +39,8 @@ function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc' }) 
         '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&rows=' + LIMIT + '&output=json' +
         (q ? '' : `&sort[]=${encodeURIComponent(sort)}`)
       const d = await getJson(url)
-      return d.response.docs.map(x => ({
+      // Skip re-uploads of commercial releases (they get taken down and aren't what these shelves are for)
+      return d.response.docs.filter(x => !RIP_RE.test(`${first(x.title)} ${x.identifier}`)).map(x => ({
         src: key, rid: x.identifier, title: strip(first(x.title)) || x.identifier, type,
         poster: iaCover(x.identifier), sub: [x.year, strip(first(x.creator))].filter(Boolean).join(' · ')
       }))
@@ -61,6 +64,7 @@ async function iaDetails (id, type) {
   const pref = kind === 'video' ? VIDEO_PREF : kind === 'audio' ? AUDIO_PREF : BOOK_PREF
   const groups = new Map()
   for (const f of d.files || []) {
+    if (f.private === 'true' || f.private === true) continue // lending-only copies can't be streamed
     const rank = pref.indexOf(f.format)
     const isSub = /\.(srt|vtt)$/i.test(f.name) && !/asr/i.test(f.name)
     if (rank < 0 && !isSub) continue
@@ -225,16 +229,232 @@ const openverse = {
   }
 }
 
+
+// ------------------------------------------------------------------ NASA Image and Video Library
+const nasa = {
+  key: 'nasa', name: 'NASA', blurb: 'Launches, missions, documentaries and audio from NASA', type: 'video',
+  async search (q) {
+    const d = await getJson(`https://images-api.nasa.gov/search?media_type=video,audio&page_size=${LIMIT}&q=${encodeURIComponent(q || 'mission')}`)
+    return d.collection.items.map(i => {
+      const m = i.data[0]
+      return {
+        src: 'nasa', rid: m.nasa_id, title: m.title, type: m.media_type === 'audio' ? 'audio' : 'video',
+        poster: i.links?.find(l => l.render === 'image' || /\.(jpe?g|png)$/i.test(l.href))?.href || '',
+        sub: [String(m.date_created || '').slice(0, 4), m.center].filter(Boolean).join(' · ')
+      }
+    })
+  },
+  async details (id) {
+    const [meta, assets] = await Promise.all([
+      getJson(`https://images-api.nasa.gov/search?nasa_id=${encodeURIComponent(id)}`),
+      getJson(`https://images-api.nasa.gov/asset/${encodeURIComponent(id)}`)
+    ])
+    const item = meta.collection.items[0]
+    const m = item?.data?.[0] || {}
+    const urls = assets.collection.items.map(a => a.href.replace(/^http:/, 'https:'))
+    const isAudio = m.media_type === 'audio'
+    // Prefer a medium-size MP4 (plays everywhere, starts fast), then large, then original
+    const pick = isAudio
+      ? urls.find(u => /~128k\.mp3$/i.test(u)) || urls.find(u => /\.(mp3|m4a|wav)$/i.test(u))
+      : ['~medium.mp4', '~large.mp4', '~mobile.mp4', '~orig.mp4', '.mp4'].map(e => urls.find(u => u.toLowerCase().endsWith(e))).find(Boolean)
+    if (!pick) throw new Error('No playable file for this NASA item')
+    const subs = urls.filter(u => /\.(srt|vtt)$/i.test(u)).slice(0, 2)
+    const base = safeName(m.title || id)
+    return {
+      title: m.title || id, type: isAudio ? 'audio' : 'video', creator: m.center || 'NASA', year: String(m.date_created || '').slice(0, 4),
+      poster: item?.links?.[0]?.href || urls.find(u => /~(large|medium|thumb)\.jpg$/i.test(u)) || '',
+      description: strip(m.description).slice(0, 1500), license: 'Public domain (NASA)',
+      files: [{ name: `${base}.${extOf(pick, isAudio ? 'mp3' : 'mp4')}`, url: pick, size: 0 },
+        ...subs.map(u => ({ name: `${base}.${extOf(u, 'srt')}`, url: u, size: 0 }))],
+      link: `https://images.nasa.gov/details/${encodeURIComponent(id)}`
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Wikimedia Commons
+const COMMONS = 'https://commons.wikimedia.org/w/api.php?format=json&action=query'
+function commonsSource ({ key, name, blurb, type, filetype, fallback }) {
+  return {
+    key, name, blurb, type,
+    async search (q) {
+      const d = await getJson(`${COMMONS}&generator=search&gsrnamespace=6&gsrlimit=${LIMIT}&gsrsearch=${encodeURIComponent(`filetype:${filetype} ${q || fallback}`)}&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=500`)
+      return Object.values(d.query?.pages || {}).sort((a, b) => a.index - b.index).map(p => {
+        const ii = p.imageinfo?.[0] || {}
+        const meta = ii.extmetadata || {}
+        return {
+          src: key, rid: p.title, title: strip(meta.ObjectName?.value) || p.title.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' '),
+          type, poster: ii.thumburl || '', sub: [strip(meta.Artist?.value).slice(0, 40), meta.LicenseShortName?.value].filter(Boolean).join(' · ')
+        }
+      })
+    },
+    async details (title) {
+      const d = await getJson(`${COMMONS}&titles=${encodeURIComponent(title)}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=800`)
+      const p = Object.values(d.query?.pages || {})[0]
+      const ii = p?.imageinfo?.[0]
+      if (!ii) throw new Error('File not found on Wikimedia Commons')
+      const meta = ii.extmetadata || {}
+      const url = ii.url.split('?')[0]
+      return {
+        title: strip(meta.ObjectName?.value) || title.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' '), type,
+        poster: ii.thumburl || '', description: strip(meta.ImageDescription?.value).slice(0, 1500), creator: strip(meta.Artist?.value).slice(0, 100),
+        license: meta.LicenseShortName?.value || '', year: strip(meta.DateTimeOriginal?.value).slice(0, 4),
+        files: [{ name: safeName(title.replace(/^File:/, '')), url, size: ii.size || 0 }], link: ii.descriptionurl || ''
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Open Library (books readable via the Internet Archive)
+const openlibrary = {
+  key: 'openlibrary', name: 'Open Library', blurb: 'Millions of books, with free public copies read through the Internet Archive', type: 'book',
+  async search (q) {
+    const d = await getJson(`https://openlibrary.org/search.json?ebook_access=public&has_fulltext=true&limit=${LIMIT}&fields=key,title,author_name,first_publish_year,cover_i,ia` +
+      `&q=${encodeURIComponent(q || 'subject:classics')}${q ? '' : '&sort=readinglog'}`, 25_000)
+    return d.docs.filter(b => b.ia?.length).map(b => ({
+      src: 'openlibrary', rid: JSON.stringify({ k: b.key, ia: b.ia.filter(x => !/librivox/i.test(x)).slice(0, 12) }),
+      title: b.title, type: 'book', poster: b.cover_i ? `https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg` : '',
+      sub: [(b.author_name || []).slice(0, 2).join(', '), b.first_publish_year].filter(Boolean).join(' · ')
+    }))
+  },
+  async details (rid) {
+    const { k, ia } = JSON.parse(rid)
+    // Several scans exist; use the first with a freely readable EPUB/PDF (old Gutenberg mirrors only have plain text, so try them last)
+    const order = [...ia.filter(x => !/gut$/i.test(x)), ...ia.filter(x => /gut$/i.test(x))]
+    let lastErr
+    for (const id of order.slice(0, 8)) {
+      try {
+        const d = await iaDetails(id, 'book')
+        if (d.files.length) return { ...d, link: `https://openlibrary.org${k}` }
+      } catch (e) { lastErr = e }
+    }
+    throw new Error(lastErr ? lastErr.message : 'No free copy of this book can be streamed (the others are lending-only)')
+  }
+}
+
+// ------------------------------------------------------------------ Library of Congress
+function locSource ({ key, name, blurb, type, path, format }) {
+  const media = r => r.video || r.audio || r.media || ''
+  return {
+    key, name, blurb, type,
+    async search (q) {
+      const d = await getJson(`https://www.loc.gov/${path}/?fo=json&at=results&c=${LIMIT}&fa=online-format:${format}${q ? '&q=' + encodeURIComponent(q) : ''}`, 30_000)
+      return (d.results || []).filter(r => (r.resources || []).some(media)).map(r => ({
+        src: key, rid: r.id.replace(/^https?:\/\/www\.loc\.gov/, ''), title: strip(r.title), type,
+        poster: [].concat(r.image_url || [])[0]?.replace(/^\/\//, 'https://') || '',
+        sub: strip([].concat(r.date || [])[0] || [].concat(r.contributor || [])[0] || '')
+      }))
+    },
+    async details (p) {
+      if (!/^\/(item|resource)\//.test(p)) throw new Error('Bad Library of Congress address')
+      const d = await getJson(`https://www.loc.gov${p}?fo=json`, 30_000)
+      const it = d.item || {}
+      const res = (d.resources || []).filter(media)
+      if (!res.length) throw new Error('This item has no playable media')
+      const title = strip(it.title || d.title) || 'Untitled'
+      return {
+        title, type, poster: res.find(r => r.image)?.image || [].concat(it.image_url || [])[0] || '',
+        description: strip([].concat(it.summary || it.description || [])[0]).slice(0, 1500),
+        creator: strip([].concat(it.contributor_names || it.contributors || [])[0] || ''), year: strip(it.date || '').slice(0, 4),
+        license: strip([].concat(it.rights_advisory || [])[0] || '').slice(0, 60),
+        files: res.slice(0, 50).map((r, n) => {
+          const url = media(r)
+          return { name: `${res.length > 1 ? String(n + 1).padStart(3, '0') + ' ' : ''}${safeName(title)}.${extOf(url, type === 'video' ? 'mp4' : 'mp3')}`, url, size: 0 }
+        }),
+        link: `https://www.loc.gov${p}`
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ SomaFM (curated, listener-supported radio)
+const somafm = {
+  key: 'somafm', name: 'SomaFM', blurb: 'Dozens of ad-free, hand-curated radio channels', type: 'audio',
+  _channels: null,
+  async channels () {
+    if (!this._channels || Date.now() - this._channels.at > 3600_000) this._channels = { at: Date.now(), list: (await getJson('https://somafm.com/channels.json')).channels }
+    return this._channels.list
+  },
+  async search (q) {
+    const needle = (q || '').toLowerCase()
+    return (await this.channels())
+      .filter(c => !needle || `${c.title} ${c.description} ${c.genre}`.toLowerCase().includes(needle))
+      .sort((a, b) => (Number(b.listeners) || 0) - (Number(a.listeners) || 0))
+      .map(c => ({ src: 'somafm', rid: c.id, title: c.title, type: 'audio', poster: c.xlimage || c.largeimage || c.image, sub: `${c.genre.replace(/\|/g, ', ')} · ${c.listeners} listening` }))
+  },
+  async details (id) {
+    const c = (await this.channels()).find(x => x.id === id)
+    if (!c) throw new Error('Channel not found')
+    return {
+      title: c.title, type: 'audio', live: true, poster: c.xlimage || c.largeimage || c.image, description: c.description,
+      creator: c.dj ? 'DJ ' + c.dj : 'SomaFM', files: [{ name: 'Live 128 kbps.mp3', url: `https://ice1.somafm.com/${encodeURIComponent(id)}-128-mp3`, size: 0 }],
+      link: `https://somafm.com/${encodeURIComponent(id)}/`
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Audius (artists upload and share their music free)
+const AUDIUS = 'https://api.audius.co/v1'
+const audiusArt = a => a?.['480x480'] || a?.['1000x1000'] || a?.['150x150'] || ''
+const audius = {
+  key: 'audius', name: 'Audius', blurb: 'Music shared free by independent artists', type: 'audio',
+  async search (q) {
+    const d = await getJson(q ? `${AUDIUS}/tracks/search?query=${encodeURIComponent(q)}&limit=${LIMIT}&app_name=StreamApp` : `${AUDIUS}/tracks/trending?limit=${LIMIT}&app_name=StreamApp`)
+    return (d.data || []).filter(t => t.is_streamable !== false).map(t => ({
+      src: 'audius', rid: t.id, title: t.title, type: 'audio', poster: audiusArt(t.artwork), sub: [t.user?.name, t.genre].filter(Boolean).join(' · ')
+    }))
+  },
+  async details (id) {
+    const { data: t } = await getJson(`${AUDIUS}/tracks/${encodeURIComponent(id)}?app_name=StreamApp`)
+    return {
+      title: t.title, type: 'audio', poster: audiusArt(t.artwork), creator: t.user?.name || '', description: strip(t.description).slice(0, 1500),
+      year: String(t.release_date || '').slice(0, 4), license: t.license || '',
+      files: [{ name: safeName(t.title) + '.mp3', url: `${AUDIUS}/tracks/${encodeURIComponent(id)}/stream?app_name=StreamApp`, size: 0 }],
+      link: t.permalink ? `https://audius.co${t.permalink}` : ''
+    }
+  }
+}
+
+// ------------------------------------------------------------------ ccMixter (Creative Commons remixes and instrumentals)
+const ccmixter = {
+  key: 'ccmixter', name: 'ccMixter', blurb: 'Creative Commons music, remixes and instrumentals', type: 'audio',
+  async search (q) {
+    const d = await getJson(`https://ccmixter.org/api/query?f=json&limit=${LIMIT}&${q ? 'search=' + encodeURIComponent(q) : 'sort=rank'}`)
+    return d.map(t => ({ src: 'ccmixter', rid: String(t.upload_id), title: t.upload_name, type: 'audio', poster: '', sub: [t.user_real_name || t.user_name, t.license_name].filter(Boolean).join(' · ') }))
+  },
+  async details (id) {
+    const [t] = await getJson(`https://ccmixter.org/api/query?f=json&ids=${encodeURIComponent(id)}`)
+    if (!t) throw new Error('Track not found')
+    const files = (t.files || []).filter(f => /audio/.test(f.file_format_info?.mime_type || '') || /\.(mp3|ogg|flac)$/i.test(f.download_url))
+    return {
+      title: t.upload_name, type: 'audio', poster: '', creator: t.user_real_name || t.user_name, license: t.license_name || '',
+      description: strip(t.upload_description_plain || t.upload_description).slice(0, 1500), year: String(t.upload_date || '').slice(-4),
+      files: files.slice(0, 1).map(f => ({ name: safeName(t.upload_name) + '.' + extOf(f.download_url, 'mp3'), url: f.download_url, size: Number(f.file_rawsize) || 0 })),
+      link: t.file_page_url || ''
+    }
+  }
+}
+
 // ------------------------------------------------------------------ the list, in the order shown
 export const SOURCES = [
   iaSource({ key: 'ia-films', name: 'Archive films', blurb: 'Feature films, cartoons, newsreels and more from the Internet Archive', type: 'video', filter: 'mediatype:movies AND (collection:feature_films OR collection:classic_cartoons OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films)', sort: 'week desc' }),
   iaSource({ key: 'ia-tv', name: 'Archive TV & video', blurb: 'Classic TV, documentaries and everything else on the Internet Archive', type: 'video', filter: 'mediatype:movies AND collection:(classic_tv OR prelinger OR documentaries OR newsandpublicaffairs OR classic_tv_commercials)' }),
+  iaSource({ key: 'ia-silent', name: 'Silent films', blurb: 'Chaplin, Keaton, Lloyd and the silent era', type: 'video', filter: 'mediatype:movies AND collection:silent_films' }),
+  nasa,
+  commonsSource({ key: 'commons-video', name: 'Wikimedia video', blurb: 'Public-domain and Creative Commons video from Wikimedia Commons', type: 'video', filetype: 'video', fallback: 'documentary' }),
+  locSource({ key: 'loc-films', name: 'Library of Congress films', blurb: 'Early cinema, newsreels and oral histories', type: 'video', path: 'film-and-videos', format: 'video' }),
   peertube,
   iaSource({ key: 'ia-music', name: 'Archive music & concerts', blurb: 'Live concerts, old records and netlabel music from the Internet Archive', type: 'audio', filter: 'mediatype:audio AND collection:(etree OR georgeblood OR 78rpm OR netlabels)' }),
+  audius,
+  ccmixter,
+  locSource({ key: 'loc-audio', name: 'Library of Congress audio', blurb: 'Historic recordings, including the National Jukebox (1900–1925)', type: 'audio', path: 'audio', format: 'audio' }),
+  commonsSource({ key: 'commons-audio', name: 'Wikimedia audio', blurb: 'Recordings, speeches and music from Wikimedia Commons', type: 'audio', filetype: 'audio', fallback: 'music' }),
   radio,
+  somafm,
   podcasts,
+  iaSource({ key: 'ia-otr', name: 'Old-time radio', blurb: 'Radio dramas, comedies and mysteries from the 1930s–50s', type: 'audio', filter: 'collection:oldtimeradio' }),
   iaSource({ key: 'librivox', name: 'LibriVox audiobooks', blurb: 'Free public-domain audiobooks read by volunteers', type: 'audio', filter: 'collection:librivoxaudio' }),
   gutenberg,
+  openlibrary,
   iaSource({ key: 'ia-books', name: 'Archive books', blurb: 'Millions of scanned books and texts from the Internet Archive', type: 'book', filter: 'mediatype:texts AND format:EPUB AND collection:(americana OR toronto OR gutenberg OR internetarchivebooks)' }),
   openverse,
   iaGutenberg
