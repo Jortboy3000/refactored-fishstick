@@ -32,7 +32,7 @@ imdb.init(DATA)
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return fallback } }
 let catalog = readJson(CATALOG, [])
 let folders = readJson(FOLDERS, [])
-const save = () => fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2))
+const save = () => { fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2)); autoSubsSoon() }
 const PROGRESS = path.join(DATA, 'progress.json')
 let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
 let progressTimer
@@ -1221,6 +1221,13 @@ function subsStatus () {
     ${active.length ? `<ol class="eps subs-jobs">${active.map(li).join('')}</ol>` : '<p class="muted">Nothing being made right now.</p>'}
     ${recent.length ? `<details class="subs-recent"><summary class="muted small">Recently finished (${recent.length})</summary><ol class="eps subs-jobs">${recent.map(li).join('')}</ol>
       <form method="post" action="/subs/clear">${csrfField}<button class="ghost small">Clear finished</button></form></details>` : ''}
+    <form method="post" action="/subs/auto" class="subs-form auto-form">${csrfField}
+      <label class="check"><input type="checkbox" name="on" value="1"${auto.on ? ' checked' : ''}> <b>Automatically make subtitles for new movies &amp; shows</b></label>
+      <label class="sel"><span>Spoken language</span>${LANG_FIELD(auto.lang)}</label>
+      <label class="check"><input type="checkbox" name="translate" value="1"${auto.translate ? ' checked' : ''}> Translate to English</label>
+      <button class="small">Save</button></form>
+    <p class="muted small">${auto.on ? 'On: new videos are queued as they arrive, including new episodes of shows you already have. Torrents are included once you’ve opened them.' : 'Off.'}</p>
+    <h3 class="subs-sub">Videos already in your library</h3>
     <form method="post" action="/subs/all" class="subs-form">${csrfField}<label class="sel"><span>Spoken language</span>${LANG_FIELD()}</label>
       <label class="check"><input type="checkbox" name="translate" value="1"> Translate to English</label>
       <button class="small primary">Make subtitles for every movie &amp; show</button></form>
@@ -1251,6 +1258,46 @@ app.get('/status', (req, res) => {
 app.post('/stop-all', checkCsrf, async (req, res) => {
   for (const id of [...active.keys()]) await stopTorrent(id, false)
   res.redirect('/status')
+})
+
+// ------------------------------------------------------------------ automatic subtitles
+// New movies and shows are queued for subtitles as they arrive (on by default). A show that gains
+// episodes is queued again; the job skips episodes that already have subtitles. Torrents count once
+// they've been opened, since making subtitles means downloading the whole video.
+const AUTO_FILE = path.join(DATA, 'autosubs.json')
+let auto = readJson(AUTO_FILE, null)
+const saveAuto = () => fs.writeFileSync(AUTO_FILE, JSON.stringify(auto))
+const autoSig = i => i.origin === 'folder' || i.origin === 'upload' ? String(i.files.filter(f => kind(f) === 'video').length) : '1'
+const autoEligible = i => i.type === 'video' && (i.origin !== 'folder' && i.origin !== 'upload' ? true : autoSig(i) !== '0')
+// Mark everything in the library now as seen, so turning this on doesn't queue the whole backlog
+function autoSnapshot () { auto.seen = Object.fromEntries(catalog.filter(autoEligible).map(i => [i.id, autoSig(i)])) }
+if (!auto) { auto = { on: true, lang: 'en', translate: false, seen: {} }; autoSnapshot(); saveAuto() }
+
+var autoTimer // var: save() can run before this line during startup
+function autoSubsSoon () { clearTimeout(autoTimer); autoTimer = setTimeout(autoSubsSweep, 3000) }
+function autoSubsSweep () {
+  if (!auto?.on || !subs.tools().ffmpeg) return
+  let changed = false
+  for (const i of catalog) {
+    if (!autoEligible(i)) continue
+    const sig = autoSig(i)
+    if (auto.seen[i.id] === sig) continue
+    auto.seen[i.id] = sig
+    subs.enqueue(i.id, i.title, { lang: auto.lang, translate: auto.translate })
+    changed = true
+  }
+  // forget items that left the library
+  for (const id of Object.keys(auto.seen)) if (!find(id)) { delete auto.seen[id]; changed = true }
+  if (changed) saveAuto()
+}
+setInterval(autoSubsSweep, 5 * 60_000).unref()
+
+app.post('/subs/auto', checkCsrf, (req, res) => {
+  const on = req.body.on === '1'
+  if (on && !auto.on) autoSnapshot() // only videos added from now on
+  auto = { ...auto, on, lang: subs.LANGS[req.body.lang] ? String(req.body.lang) : auto.lang, translate: req.body.translate === '1' }
+  saveAuto()
+  res.redirect('/status#subtitles')
 })
 
 // ------------------------------------------------------------------ start

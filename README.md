@@ -70,6 +70,11 @@ Open any movie or show and use **Make subtitles** in the Subtitles box, or press
 3. Otherwise the speech is transcribed with **Whisper** on this computer. Nothing is uploaded.
    Pick the spoken language, or tick **Translate to English** for foreign-language films.
 
+**New videos get subtitles automatically** (on by default). This covers new movies, new shows,
+and new episodes of shows you already have. Torrents are included once you've opened them, since
+making subtitles means downloading the whole video. Turn it off or change the language on the
+Status page. Videos already in your library are left alone; use **Make subtitles for every movie & show** for those.
+
 Jobs run one at a time in the background and pick up again after a restart. The player turns the
 subtitles on automatically, and you can switch tracks from the player's menu.
 
