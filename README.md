@@ -157,6 +157,38 @@ There are no passwords per person; it's for sharing at home, not for keeping sec
 The first person keeps the original `data/progress.json` and `data/watchlist.json`; others are
 stored in `data/profiles/<id>/`.
 
+## Library check: bad files, duplicates and tidy names
+
+**Status → Library check** (`/tidy`). It runs by itself a minute after Stream starts and once a day,
+looking a couple of files at a time so playback isn't slowed. Press **Check again** after big changes;
+files that haven't changed aren't looked at twice.
+
+**Problems**
+- **Can't be read**: not a working video/audio file (broken, or not what its name says).
+- **Damaged near the end**: plays, but breaks before the end (a download that was cut off).
+- **Empty** files, **sample clips** that came with a download, and **missing** files (moved or deleted).
+- **Nobody sharing**: torrents no one is seeding right now.
+- **Unfinished downloads** (`.part`, `.crdownload`, `.!qB`…) sitting in your folders.
+
+**Duplicates**
+- **Exact copies**: the same file twice (checked by size and a fingerprint). The tidiest name is kept,
+  not "Copy of…" or "(1)".
+- **Same title more than once**: e.g. a film in your folder *and* as a torrent. Sharpest/local first;
+  **Keep this one** removes the others from your library (files are only deleted with **Delete file**).
+- **Same episode twice** inside one show folder.
+
+**Names**
+- New things get clean titles automatically: `Big.Buck.Bunny.2008.1080p.BluRay.x264-GRP` →
+  **Big Buck Bunny (2008)**, `the.expanse.s02e05.720p` → **The Expanse S02E05**. The original name is
+  kept, so quality, versions and seeds still work. **Clean up all titles** fixes older ones.
+- **File names on your computer** can be renamed to the pattern most media apps use:
+  `Title (Year).mkv`, `Show - S02E05.mkv`, subtitles `Title (Year).en.srt`. Files stay in their folders,
+  only your own folders are touched (never torrents still being shared), where you were in each video
+  is kept, and **Undo last rename** puts the old names back.
+
+Delete file always asks first and shows the full path. It only works on files inside your library folders
+and uploads.
+
 ## Subtitles
 
 Open any movie or show and use **Make subtitles** in the Subtitles box, or press

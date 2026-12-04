@@ -61,6 +61,27 @@ export function trackPath (itemId, name) {
   const p = path.join(itemDir(itemId), name)
   return fs.existsSync(p) ? p : null
 }
+// A file's position in its item changed (files added, removed or renamed): move its subtitles along.
+// map: old index -> new index (missing = the file is gone)
+export function remapIdx (itemId, map) {
+  const dir = itemDir(itemId)
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return }
+  const moves = []
+  for (const n of names) {
+    const m = /^(\d+)\.(.+\.vtt)$/.exec(n)
+    if (!m) continue
+    const to = map[m[1]]
+    if (to === Number(m[1])) continue
+    moves.push({ from: n, to: to == null ? null : `${to}.${m[2]}` })
+  }
+  // two steps, so 1->2 and 2->1 don't overwrite each other
+  for (const mv of moves) { try { fs.renameSync(path.join(dir, mv.from), path.join(dir, mv.from + '.moving')) } catch {} }
+  for (const mv of moves) {
+    const tmp = path.join(dir, mv.from + '.moving')
+    try { mv.to ? fs.renameSync(tmp, path.join(dir, mv.to)) : fs.rmSync(tmp, { force: true }) } catch {}
+  }
+}
 export function removeItem (itemId) {
   fs.rmSync(itemDir(itemId), { recursive: true, force: true })
   jobs = jobs.filter(j => j.itemId !== itemId || j.state === 'running')

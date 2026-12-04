@@ -578,3 +578,30 @@ main { padding-bottom: env(safe-area-inset-bottom); }
 .q-info dt { color: var(--muted); } .q-info dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .q-toast { position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 4; background: rgba(20,20,26,.92); border: 1px solid var(--line); padding: 9px 16px; border-radius: 999px; font-size: .9rem; white-space: nowrap; }
 .q-toast[hidden] { display: none; }
+
+/* ---------- library check */
+.tidy h1 { margin-bottom: 6px; }
+.t-top { display: flex; align-items: center; gap: 14px; margin: 14px 0; }
+.t-top form { margin: 0; }
+.t-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin: 18px 0 8px; overflow-x: auto; scrollbar-width: none; }
+.t-tabs a { padding: 10px 14px; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.t-tabs a.on { color: #fff; border-color: var(--accent); }
+.count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: rgba(255,255,255,.12); font-size: .75rem; text-align: center; color: #fff; vertical-align: middle; }
+.t-group { margin: 22px 0 28px; }
+.t-group h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.t-group > p { margin: 0 0 10px; }
+.t-group > form { margin: 8px 0 12px; }
+.t-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.t-list.boxed { border: 1px solid var(--line); border-radius: 12px; padding: 6px; margin-bottom: 10px; }
+.t-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px; background: var(--bg2); }
+.t-file { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.t-file > * { overflow-wrap: anywhere; }
+.t-act { display: flex; gap: 6px; align-items: center; flex: none; }
+.t-act form { margin: 0; }
+.t-plan { border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin: 10px 0; }
+.t-plan-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.t-plan-head form { margin: 0; }
+.ok-note { color: var(--ok); }
+.notice { background: rgba(70,211,105,.1); border: 1px solid rgba(70,211,105,.3); padding: 10px 14px; border-radius: 10px; }
+.tidy code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; font-size: .85em; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .t-list li { flex-direction: column; align-items: stretch; } .t-act { flex-wrap: wrap; } }
