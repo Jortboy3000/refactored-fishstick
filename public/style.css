@@ -80,7 +80,7 @@ button.small, .btn.small { padding: 6px 12px; font-size: .85rem; }
 .card:hover .play-hover, .card:focus-visible .play-hover { opacity: 1; }
 .live { position: absolute; top: 8px; left: 8px; background: var(--accent); color: #fff; font-size: .65rem; font-weight: 800; letter-spacing: .08em; padding: 2px 7px; border-radius: 4px; }
 .card-title { margin-top: 8px; font-size: .9rem; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card-sub { color: var(--muted); font-size: .8rem; }
+.card-sub { color: var(--muted); font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph { position: absolute; inset: 0; display: flex; align-items: flex-end; padding: 14px;
   background: linear-gradient(160deg, hsl(var(--h) 55% 38%), hsl(calc(var(--h) + 40) 50% 16%)); }
 .ph span { font-weight: 800; font-size: 1.05rem; line-height: 1.15; text-shadow: 0 2px 8px rgba(0,0,0,.4); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
@@ -179,7 +179,7 @@ code { background: var(--bg3); padding: 1px 6px; border-radius: 4px; }
 /* ---------- small screens */
 @media (max-width: 760px) {
   .topbar { flex-wrap: wrap; gap: 10px 14px; }
-  .links { order: 3; width: 100%; gap: 16px; }
+  .links { order: 3; width: 100%; gap: 16px; -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent); padding-right: 24px; }
   .find { margin-left: auto; } .find input { width: 90px; }
   .icon-btn span { display: none; }
   .hero { min-height: 52vh; padding-top: 130px; padding-bottom: 44px; }
@@ -302,3 +302,6 @@ video::cue { background: rgba(0,0,0,.75); font-size: 1.05em; line-height: 1.35; 
 pre.copy { white-space: pre-wrap; word-break: break-all; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: .85rem; user-select: all; }
 details.panel summary { cursor: pointer; padding: 12px 0 4px; }
 .big-addr { display: inline-block; font-size: 1.5rem; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; margin: 4px 0; user-select: all; }
+.rail-more { scroll-snap-align: start; display: flex; align-items: center; justify-content: center; text-align: center; align-self: stretch; margin-bottom: 44px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); padding: 12px; font-weight: 600; }
+.rail-more:hover { color: var(--text, #fff); border-color: currentColor; }
+.discover-rows > .shelf-note { padding: 8px var(--pad) 24px; }

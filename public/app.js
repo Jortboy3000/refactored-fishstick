@@ -86,3 +86,10 @@ function toast (text) {
   t.classList.add('show')
   clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show') }, 1800)
 }
+
+// Phones: the menu scrolls sideways, so bring the current section into view
+{
+  const on = document.querySelector('.links a.on')
+  const bar = on?.parentElement
+  if (bar && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = Math.max(0, on.offsetLeft - bar.offsetLeft - 24)
+}

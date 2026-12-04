@@ -250,10 +250,33 @@ function run (bin, args) {
     p.on('close', code => (code === 0 ? resolve(out) : reject(new Error(bin + ' failed'))))
   })
 }
+// How "busy" a frame is: a tiny greyscale copy's spread of brightness. Black or one-colour frames score ~0.
+function frameDetail (input, at) {
+  return new Promise(resolve => {
+    const p = spawn(FFMPEG, ['-v', 'error', '-ss', String(at), '-i', input, '-frames:v', '1', '-vf', 'scale=32:18,format=gray', '-f', 'rawvideo', 'pipe:1'])
+    const parts = []
+    p.stdout.on('data', c => parts.push(c))
+    p.on('error', () => resolve(0))
+    p.on('close', () => {
+      const px = Buffer.concat(parts)
+      if (px.length < 100) return resolve(0)
+      const mean = px.reduce((a, v) => a + v, 0) / px.length
+      resolve(Math.sqrt(px.reduce((a, v) => a + (v - mean) ** 2, 0) / px.length))
+    })
+  })
+}
+// A still from the video, skipping black or blank frames. No good frame: no picture (the title card shows).
 async function grabFrame (input) {
   const dur = Number(await run(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', input])) || 0
   const name = sha('frame:' + input) + '.jpg'
-  // a fifth of the way in skips intros and black frames
-  await run(FFMPEG, ['-v', 'error', '-y', '-ss', String(Math.max(0, dur * 0.2)), '-i', input, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', path.join(ART, name)])
+  let best = { at: 0, score: -1 }
+  for (const f of dur ? [0.2, 0.35, 0.5, 0.65] : [0]) {
+    const at = dur * f
+    const score = await frameDetail(input, at)
+    if (score > best.score) best = { at, score }
+    if (score > 30) break // clearly a real picture
+  }
+  if (best.score < 8) return ''
+  await run(FFMPEG, ['-v', 'error', '-y', '-ss', String(best.at), '-i', input, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', path.join(ART, name)])
   return fs.existsSync(path.join(ART, name)) ? '/art/' + name : ''
 }

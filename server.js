@@ -3,6 +3,7 @@
 // computer, unless you turn on phone access (Phone page) or set HOST=0.0.0.0.
 import express from 'express'
 import multer from 'multer'
+import compression from 'compression'
 import WebTorrent from 'webtorrent'
 import { XMLParser } from 'fast-xml-parser'
 import crypto from 'node:crypto'
@@ -541,6 +542,8 @@ app.use((req, res, next) => {
   })
   next()
 })
+// Pages, scripts and data are sent compressed (much faster on a phone); video and pictures aren't affected
+app.use(compression())
 app.use('/static', express.static(path.join(ROOT, 'public')))
 app.use(express.urlencoded({ extended: false, limit: '512kb' }))
 
@@ -653,7 +656,7 @@ app.get('/', (req, res) => {
     ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
     ${row('Recently added', recent.slice(0, 20), null)}
-    ${row('Top rated', topRated, null)}
+    ${topRated.length >= 4 ? row('Top rated', topRated, '/?type=video&sort=best') : ''}
     ${row('Movies & TV', rankItems(recent.filter(i => i.type === 'video'), {}, { sorts: ['best'], defaultSort: 'best' }).list.slice(0, 30).map(e => e.i), '/?type=video')}
     ${row('Music', byType('audio'), '/?type=audio')}
     ${row('Books', byType('book'), '/?type=book')}
@@ -1257,6 +1260,13 @@ async function searchSource (src, q) {
   const hit = found.get(key)
   const ttl = q ? 10 * 60_000 : 60 * 60_000
   if (hit && Date.now() - hit.at < ttl) return hit
+  if (searching.has(key)) return searching.get(key) // same search already on its way: share it
+  const p = fetchSource(src, q, key, ttl).finally(() => searching.delete(key))
+  searching.set(key, p)
+  return p
+}
+const searching = new Map()
+async function fetchSource (src, q, key, ttl) {
   let entry
   try {
     entry = { at: Date.now(), results: await src.search(q) }
@@ -1310,19 +1320,24 @@ app.get('/discover', async (req, res) => {
   const all = await Promise.all(VISIBLE.map(async s => ({ s, r: await searchSource(s, q) })))
   const rows = all.map(({ s, r }) => {
     const more = `/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}`
-    if (r.error) return `<section class="shelf"><div class="shelf-head"><h2>${esc(s.name)}</h2></div><p class="shelf-note">Unavailable right now: ${esc(r.error)}</p></section>`
-    if (!r.results.length) return q ? '' : ''
+    if (r.error || !r.results.length) return ''
     const ranked = discoverRank(s, r.results, {}).list
     return `<section class="shelf"><div class="shelf-head"><h2>${esc(s.name)}</h2><span class="muted small">${esc(s.blurb)}</span><a href="${more}">See all</a></div>
-      <div class="rail">${ranked.slice(0, 24).map(e => discoverCard(e.x, s.type !== 'video')).join('')}</div></section>`
+      <div class="rail">${ranked.slice(0, 12).map(e => discoverCard(e.x, s.type !== 'video')).join('')}${ranked.length > 12 ? `<a class="rail-more" href="${more}">See all ${esc(s.name)} →</a>` : ''}</div></section>`
   }).join('')
+  const down = all.filter(({ r }) => r.error).map(({ s }) => s.name)
+  const downNote = down.length ? `<p class="shelf-note muted small">Not answering right now, try again later: ${down.map(esc).join(', ')}.</p>` : ''
   // Lead with the best-rated films across all film sources
   const top = discoverRank({ type: 'video', key: 'best' }, all.filter(({ s }) => rateable(s)).flatMap(({ r }) => r.results), {}).list
-    .filter(e => e.r.votes >= 500).slice(0, 24)
+    .filter(e => e.r.votes >= 500).slice(0, 16)
   const topRow = top.length >= 4 ? `<section class="shelf"><div class="shelf-head"><h2>★ Top rated free films</h2><span class="muted small">Best IMDb ratings across every free film source</span><a href="/discover?src=best${q ? '&q=' + encodeURIComponent(q) : ''}">See all</a></div>
       <div class="rail">${top.map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
-  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}</div>`, { nav: 'discover' }))
+  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}</div>`, { nav: 'discover' }))
 })
+// Keep the Discover front page ready, so it opens instantly
+function warmDiscover () { for (const s of VISIBLE) searchSource(s, '').catch(() => {}) }
+setTimeout(warmDiscover, 5000)
+setInterval(warmDiscover, 50 * 60_000).unref()
 
 // ------------------------------------------------------------------ status
 function artworkStatus () {
