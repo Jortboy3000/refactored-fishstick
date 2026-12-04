@@ -16,6 +16,7 @@ import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
 import * as art from './artwork.js'
 import QRCode from 'qrcode'
+import * as localname from './localname.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -1454,7 +1455,7 @@ artworkSoon()
 // ------------------------------------------------------------------ phone
 const qr = url => QRCode.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
 app.get('/phone', async (req, res) => {
-  const urls = lanOn() ? lanUrls() : []
+  const urls = lanOn() ? [`http://${localname.hostName()}:${PORT}`, ...lanUrls()] : []
   const here = isLoopback(req.socket.remoteAddress)
   const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: hasPassword() ? 'Password saved. Other devices need to log in again.' : 'Password removed.' }[req.query.done] || ''
   const codes = await Promise.all(urls.map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
@@ -1462,8 +1463,9 @@ app.get('/phone', async (req, res) => {
   res.send(page('Phone', `<div class="narrow-page"><h1>Use it on your phone</h1>
     ${msg ? `<p class="note">${esc(msg)}</p>` : ''}
     ${lanOn()
-      ? `${urls.length ? `<p>On your phone, connect to the <b>same Wi-Fi</b> as this computer, open the camera and point it at the code.
-           Or type the address into the phone's browser.</p><div class="qr-list">${codes.join('')}</div>
+      ? `${urls.length > 1 ? `<p>On your phone, on the <b>same Wi-Fi</b>, type this into the browser:</p><p><b class="big-addr">${esc(urls[0].replace('http://', ''))}</b></p>
+           <p class="muted small">If that name doesn't open (some Android phones don't support it), scan a code instead — point the camera at it.</p>
+           <div class="qr-list">${codes.slice(1).join('')}</div>
            <p class="muted small">Tip: in the phone's browser use “Add to Home Screen” to get an app icon.</p>`
          : '<p>Phone access is on, but this computer doesn’t seem to be on a home network right now.</p>'}`
       : '<p>Right now Stream only opens on this computer. Turn on phone access to watch on your phone, tablet or TV browser. Only devices on your home network can connect; the internet can’t.</p>'}
@@ -1550,8 +1552,14 @@ function listen () {
   const start = () => {
     server = app.listen(PORT, host, () => {
       console.log(`Stream running at http://127.0.0.1:${PORT}`)
-      if (lanOn()) for (const u of lanUrls()) console.log(`  on your phone (same Wi-Fi): ${u}`)
-      else console.log('  To use it on your phone, open the Phone page.')
+      if (lanOn()) {
+        localname.start(process.env.NAME || 'stream')
+        console.log(`  On your phone (same Wi-Fi): http://${localname.hostName()}:${PORT}`)
+        for (const u of lanUrls()) console.log(`  or: ${u}`)
+      } else {
+        localname.stop()
+        console.log('  To use it on your phone, open the Phone page.')
+      }
     })
     server.on('error', e => { console.log(`Couldn't start on port ${PORT}: ${e.message}`); if (e.code === 'EADDRINUSE') process.exit(1) })
   }

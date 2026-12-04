@@ -38,16 +38,17 @@ different port.
 
 ### Use it on your phone, tablet or TV
 
-It works straight away on your home Wi-Fi:
+On your phone, on the same Wi-Fi, open the browser and go to **`stream.local:8090`**.
 
-1. The first time Stream starts, **Windows** may ask "Allow Node.js through the firewall?".
-   Tick **Private networks** and press **Allow**.
-2. On the PC, click **Phone** (top right). Point your phone's camera at the QR code,
-   or type the address shown, like `http://192.168.1.20:8090`. The black Stream window shows it too.
+- The first time you start Stream on Windows, it asks once for admin permission ("Yes") to let phones
+  through the firewall. If you said no, run `allow-phone-windows.bat` later.
+- Some Android phones don't understand `.local` names. In that case click **Phone** on the PC and scan
+  the QR code, or type the number it shows (like `192.168.1.20:8090`).
+- In the phone's browser, "Add to Home Screen" gives you an app icon.
 
 Only devices on your home network can connect, never the internet. There's no password unless you
-add one on the Phone page. You can also switch phone access off there. If the phone can't open it, the
-Phone page lists the usual fixes (firewall, Wi-Fi set to Private, guest networks).
+add one on the Phone page; you can also switch phone access off there.
+Running two copies? Start the second with `NAME=stream2` to get `stream2.local`.
 
 (`HOST=127.0.0.1` or `HOST=0.0.0.0` and `PASSWORD=...` when starting still work and override the Phone page.)
 

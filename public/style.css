@@ -301,3 +301,4 @@ video::cue { background: rgba(0,0,0,.75); font-size: 1.05em; line-height: 1.35; 
 .help li { margin: 8px 0; line-height: 1.5; }
 pre.copy { white-space: pre-wrap; word-break: break-all; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: .85rem; user-select: all; }
 details.panel summary { cursor: pointer; padding: 12px 0 4px; }
+.big-addr { display: inline-block; font-size: 1.5rem; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; margin: 4px 0; user-select: all; }
