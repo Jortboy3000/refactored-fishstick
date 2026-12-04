@@ -21,6 +21,7 @@ import * as swarm from './swarm.js'
 import * as names from './names.js'
 import * as tidy from './tidy.js'
 import * as collections from './collections.js'
+import * as watchLog from './stats.js'
 import parseTorrent from 'parse-torrent'
 import QRCode from 'qrcode'
 import * as localname from './localname.js'
@@ -83,6 +84,7 @@ const writeProfileFile = (id, what, data) => {
   fs.writeFileSync(f, JSON.stringify(data))
 }
 const stores = new Map() // profile id -> { id, progress, watchlist, dirty }
+watchLog.init(id => profileFile(id, 'history'))
 function storeOf (id) {
   let st = stores.get(id)
   if (!st) {
@@ -638,14 +640,15 @@ const VIDEO_SORTS_DISC = ['best', 'rating', 'popular', 'source', 'newest', 'olde
 const OTHER_SORTS_DISC = ['source', 'newest', 'oldest', 'title']
 
 // Poster card. A coloured placeholder with the title is drawn when there's no cover.
-function card (i, { pct, sub, square, href } = {}) {
+function card (i, { pct, sub, square, href, drop } = {}) {
   const cover = coverUrl(i)
   const art = cover
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
   const saved = onList(i.id)
   const wl = i.live ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
-  return `<div class="card-box">${wl}<a class="card${square ? ' square' : ''}" href="${href || `/item/${i.id}`}">
+  const dropBtn = drop ? `<button type="button" class="drop-btn" data-drop="${esc(i.id)}" aria-label="Remove ${esc(i.title)} from Continue" title="Remove from Continue">×</button>` : ''
+  return `<div class="card-box">${wl}${dropBtn}<a class="card${square ? ' square' : ''}" href="${href || `/item/${i.id}`}">
     <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}${(r => r ? `<span class="rating" title="IMDb ${r.rating} · ${fmtVotes(r.votes)} votes">★ ${r.rating.toFixed(1)}</span>` : '')(ratingFor(i))}
     ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
     <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a></div>`
@@ -844,7 +847,7 @@ app.get('/profiles', (req, res) => {
     <h1>${edit ? 'Edit people' : 'Who’s watching?'}</h1>
     <div class="who-grid">${tiles}${add}</div>
     <p class="muted small">${profiles.length < 2 && !edit ? 'Add a person to give them their own My List and Continue watching. The library is shared.' : 'Everyone has their own My List and Continue watching. The library is shared.'}</p>
-    <div class="btns" style="justify-content:center">${edit ? `<a class="btn primary" href="/profiles?next=${encodeURIComponent(next)}">Done</a>` : `<a class="btn ghost" href="/profiles?edit=1&next=${encodeURIComponent(next)}">Edit people</a>`}
+    <div class="btns" style="justify-content:center">${edit ? `<a class="btn primary" href="/profiles?next=${encodeURIComponent(next)}">Done</a>` : `<a class="btn ghost" href="/profiles?edit=1&next=${encodeURIComponent(next)}">Edit people</a><a class="btn ghost" href="/stats">Stats</a>`}
     ${cur && !edit ? `<a class="btn ghost" href="${esc(next)}">Cancel</a>` : ''}</div></div>`, { bare: true, cls: 'center' }))
 })
 app.post('/profiles/pick', checkCsrf, (req, res) => {
@@ -902,7 +905,8 @@ app.post('/profiles/:id/delete', checkCsrf, (req, res) => {
   profiles = profiles.filter(x => x !== p)
   saveProfiles()
   stores.delete(p.id)
-  if (p.id === 'main') { writeProfileFile('main', 'progress', {}); writeProfileFile('main', 'watchlist', []) } else fs.rmSync(path.join(DATA, 'profiles', p.id), { recursive: true, force: true })
+  watchLog.forget(p.id)
+  if (p.id === 'main') { writeProfileFile('main', 'progress', {}); writeProfileFile('main', 'watchlist', []); fs.rmSync(profileFile('main', 'history'), { force: true }) } else fs.rmSync(path.join(DATA, 'profiles', p.id), { recursive: true, force: true })
   res.redirect('/profiles?edit=1')
 })
 
@@ -949,6 +953,7 @@ function episodeAfter (item, idx, paths = knownPaths(item)) {
 function continueItems () {
   const out = []
   for (const [id, p] of Object.entries(P())) {
+    if (p.hidden) continue // taken off Continue; comes back when you watch it again
     const item = find(id); const f = p.files?.[p.idx]
     if (!item || !f) continue
     const paths = knownPaths(item)
@@ -1024,7 +1029,7 @@ app.get('/', (req, res) => {
       ${heroFacts(heroPick, heroCont)}
       ${heroPlot ? `<p class="desc">${esc(heroPlot)}</p>` : ''}
       <div class="btns"><a class="btn primary" href="${heroCont ? `/item/${heroPick.id}/view/${heroCont.idx}` : `/item/${heroPick.id}/start`}">${ICON.play} ${heroCont?.next ? `Play ${contLabel(heroCont) || 'next'}` : heroCont ? 'Resume' : 'Play'}</a>
-      <a class="btn" href="/item/${heroPick.id}">${ICON.info} More info</a></div></div></div></section>`
+      <a class="btn" href="/item/${heroPick.id}">${ICON.info} More info</a>${heroCont ? `<button type="button" class="btn hero-drop" data-drop="${esc(heroPick.id)}" data-reload title="Remove from Continue" aria-label="Remove ${esc(heroPick.title)} from Continue">×</button>` : ''}</div></div></div></section>`
 
   const byType = t => recent.filter(i => i.type === t).slice(0, 30)
   const contSub = c => {
@@ -1035,7 +1040,7 @@ app.get('/', (req, res) => {
   const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
   const topRated = best.filter(e => e.r.rating >= 7 && e.r.votes >= 1000).slice(0, 20).map(e => e.i)
   res.send(page('Home', hero + `<div class="rows">
-    ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: c.next ? undefined : filePct(c.f), sub: contSub(c), href: `/item/${i.id}/view/${c.idx}` } })}
+    ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: c.next ? undefined : filePct(c.f), sub: contSub(c), href: `/item/${i.id}/view/${c.idx}`, drop: true } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
     ${collections.all().filter(c => c.home).map(c => row(c.name, collItems(c).map(x => x.i).slice(0, 30), collLink(c), i => ({ sub: watched(i) ? 'Watched' : '', pct: progressPct(i) }))).join('')}
     ${row('Recently added', recent.slice(0, 20), null)}
@@ -1044,7 +1049,8 @@ app.get('/', (req, res) => {
     ${row('Music', byType('audio'), '/?type=audio')}
     ${row('Books', byType('book'), '/?type=book')}
     ${row('Not opened yet', pending, null, () => ({ sub: 'Type is detected when opened' }))}
-    ${row('Other', byType('other'), '/?type=other')}</div>`, { nav: 'home', cls: 'has-hero' }))
+    ${row('Other', byType('other'), '/?type=other')}
+    ${(t => t ? `<p class="home-stats"><a href="/stats">${avatar(meProfile())} ${fmtDur(t)} watched in the last 30 days · <b>See your stats →</b></a></p>` : `<p class="home-stats"><a href="/stats">See your stats →</a></p>`)(watchLog.summary(meProfile().id, 'month').total)}</div>`, { nav: 'home', cls: 'has-hero' }))
 })
 
 // ------------------------------------------------------------------ adding
@@ -1278,6 +1284,8 @@ app.get('/item/:id', async (req, res) => {
     ${isTorrent ? `<form method="post" action="/item/${item.id}/stop">${csrfField}<button class="ghost small">Stop &amp; clear cache</button></form>` : ''}
     ${saved ? `<form method="post" action="/item/${item.id}/delete">${csrfField}<button class="ghost small danger">${item.origin === 'upload' ? 'Delete upload' : 'Remove from library'}</button></form>` : ''}
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
+    ${P()[item.id] && !P()[item.id].hidden && continueItems().some(c => c.item.id === item.id) ? `<form method="post" action="/item/${item.id}/continue">${csrfField}<button class="ghost small">Remove from Continue</button></form>` : ''}
+    ${P()[item.id] ? `<form method="post" action="/item/${item.id}/continue" onsubmit="return confirm('Forget where you are in this? It starts from the beginning next time.')">${csrfField}<input type="hidden" name="forget" value="1"><button class="ghost small">Forget my place</button></form>` : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
   // One line of the facts people look for first; the less useful bits go by the file list
   const chips = extra => {
@@ -1692,9 +1700,137 @@ app.post('/api/progress', express.json({ limit: '4kb' }), inProfile, (req, res) 
   if (typeof cfi === 'string' && cfi.length < 500) entry.cfi = cfi
   if (Number.isFinite(pct)) entry.pct = Math.min(Math.max(pct, 0), 1)
   const prev = P()[id] || { files: {} }
-  P()[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } }
+  const prevPct = filePct(prev.files?.[idx])
+  P()[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } } // watching again brings it back to Continue
   saveProgress()
+  if (entry.pos != null || entry.pct != null) watchLog.heard(meProfile().id, find(id), idx, entry, prevPct)
   res.sendStatus(204)
+})
+
+// Take something off Continue (it comes back when you watch it again). Your place is kept.
+app.post('/api/continue', express.json({ limit: '1kb' }), inProfile, (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const p = P()[String(req.body?.id || '')]
+  if (!p) return res.sendStatus(404)
+  if (req.body.hide === false) delete p.hidden
+  else p.hidden = true
+  saveProgress()
+  res.json({ hidden: !!p.hidden })
+})
+app.post('/item/:id/continue', checkCsrf, inProfile, (req, res) => {
+  const id = req.params.id
+  const p = P()[id]
+  if (p) { if (req.body.forget === '1') delete P()[id]; else p.hidden = true; saveProgress() }
+  res.redirect(`/item/${encodeURIComponent(id)}`)
+})
+
+// ------------------------------------------------------------------ stats
+const fmtDur = s => { s = Math.round(s || 0); if (s < 60) return s ? '<1m' : '0m'; const h = Math.floor(s / 3600); const m = Math.round(s / 60) % 60; return h ? `${h}h${m ? ` ${m}m` : ''}` : `${Math.round(s / 60)}m` }
+const RANGES = { week: 'This week', month: 'This month', year: 'This year', all: 'All time' }
+const RANGE_NOTE = { week: 'last 7 days', month: 'last 30 days', year: 'last 12 months', all: 'since stats began' }
+
+// Film, TV, music or book, also for things no longer in the library
+function statKind (id, e) {
+  const i = find(id)
+  const type = i?.type || e?.type
+  if (type === 'book') return 'book'
+  if (type === 'audio') return 'audio'
+  const paths = i ? knownPaths(i) : null
+  const many = paths ? videoRows(paths).length > 1 : Object.keys(e?.files || {}).length > 1
+  return many ? 'tv' : 'film'
+}
+const KIND_LABEL = { film: 'Films', tv: 'TV', audio: 'Music & audio', book: 'Books' }
+
+function hbars (rows, { label = r => esc(r.label), value = r => fmtDur(r.v) } = {}) {
+  const max = Math.max(...rows.map(r => r.v), 1)
+  return `<ul class="hbars">${rows.map(r => `<li><span class="hb-label">${label(r)}</span><span class="hb-track"><i style="width:${Math.max(1.5, r.v / max * 100).toFixed(1)}%"></i></span><span class="hb-val">${value(r)}</span></li>`).join('')}</ul>`
+}
+
+// Time per day (week/month) or per month (year/all), as columns with a hover label, plus a table
+function timeChart (sum, range) {
+  const cols = []
+  if (range === 'week' || range === 'month') {
+    const n = range === 'week' ? 7 : 30
+    for (let k = n - 1; k >= 0; k--) {
+      const t = Date.now() - k * 86400_000
+      const key = watchLog.dayKey(t)
+      const d = new Date(t)
+      cols.push({ v: sum.perDay[key] || 0, name: d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }), tick: range === 'week' ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : (k % 5 === 0 ? String(d.getDate()) : '') })
+    }
+  } else {
+    const months = {}
+    for (const [day, v] of Object.entries(sum.perDay)) months[day.slice(0, 7)] = (months[day.slice(0, 7)] || 0) + v
+    const keys = Object.keys(months).sort()
+    const now = new Date()
+    let n = range === 'year' ? 12 : Math.min(36, Math.max(6, keys.length ? (now.getFullYear() - Number(keys[0].slice(0, 4))) * 12 + now.getMonth() + 1 - Number(keys[0].slice(5, 7)) + 1 : 6))
+    for (let k = n - 1; k >= 0; k--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - k, 1)
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+      cols.push({ v: months[key] || 0, name: d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }), tick: n <= 12 || k % 3 === 0 ? d.toLocaleDateString('en-GB', { month: 'short' }) : '' })
+    }
+  }
+  const max = Math.max(...cols.map(c => c.v), 1)
+  const top = Math.max(...cols.map(c => c.v))
+  return `<div class="vchart" style="--n:${cols.length}" role="img" aria-label="Time watched ${range === 'week' || range === 'month' ? 'each day' : 'each month'}">
+    <div class="vc-grid"><span>${fmtDur(top)}</span></div>
+    <div class="vc-cols">${cols.map(c => `<div class="vc-col" tabindex="0"><i style="height:${c.v ? Math.max(2, c.v / max * 100).toFixed(1) : 0}%"></i><span class="vc-tip"><b>${fmtDur(c.v)}</b> ${esc(c.name)}</span></div>`).join('')}</div>
+    <div class="vc-ticks">${cols.map(c => `<span>${esc(c.tick)}</span>`).join('')}</div></div>
+    <details class="vc-table"><summary class="muted small">Show as a table</summary><table><tbody>${cols.filter(c => c.v).map(c => `<tr><td>${esc(c.name)}</td><td>${fmtDur(c.v)}</td></tr>`).join('') || '<tr><td>Nothing yet</td></tr>'}</tbody></table></details>`
+}
+
+app.get('/stats', (req, res) => {
+  const range = RANGES[req.query.range] ? req.query.range : 'month'
+  const person = profileById(String(req.query.who || '')) || meProfile()
+  for (const p of profiles) watchLog.backfill(p.id, storeOf(p.id).progress, find)
+  const sum = watchLog.summary(person.id, range)
+  const q = (o = {}) => `/stats?${new URLSearchParams({ who: person.id, range, ...o })}`
+  const tabs = `<nav class="t-tabs">${Object.entries(RANGES).map(([k, l]) => `<a href="${q({ range: k })}"${k === range ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>`
+  const people = profiles.length > 1 ? `<div class="stat-people">${profiles.map(p => `<a href="${q({ who: p.id })}"${p === person ? ' class="on" aria-current="true"' : ''}>${avatar(p)}<span>${esc(p.name)}</span></a>`).join('')}</div>` : ''
+
+  // finished things, by kind
+  const doneBy = { film: new Set(), tv: 0, audio: 0, book: new Set() }
+  for (const d of sum.done) {
+    const k = statKind(d.id, sum.items[d.id])
+    if (k === 'film' || k === 'book') doneBy[k].add(d.id); else doneBy[k]++
+  }
+  const daysActive = Object.values(sum.perDay).filter(v => v > 0).length
+  const tiles = [
+    ['Time watched', fmtDur(sum.total), `${RANGE_NOTE[range]}${daysActive ? ` · on ${daysActive} day${daysActive === 1 ? '' : 's'}` : ''}`],
+    ['Films finished', doneBy.film.size, ''],
+    ['Episodes finished', doneBy.tv, ''],
+    ['Days in a row', sum.streak, sum.streak ? 'keep it going' : 'watch something today'],
+    ...(doneBy.book.size || doneBy.audio ? [['Books finished', doneBy.book.size, ''], ['Tracks played', doneBy.audio, 'to the end']] : [])
+  ].map(([l, v, s]) => `<div class="stat-tile"><span class="muted small">${l}</span><b>${v}</b>${s ? `<span class="muted small">${s}</span>` : ''}</div>`).join('')
+
+  const top = Object.entries(sum.perItem).sort((a, b) => b[1] - a[1])
+  const topCards = top.map(([id, v]) => ({ i: find(id), v })).filter(x => x.i).slice(0, 12)
+  const kinds = {}
+  for (const [id, v] of top) { const k = statKind(id, sum.items[id]); kinds[k] = (kinds[k] || 0) + v }
+  const genres = {}
+  for (const [id, v] of top) { const i = find(id); for (const g of ratingFor(i || {})?.genres || []) genres[g] = (genres[g] || 0) + v }
+  const genreRows = Object.entries(genres).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([g, v]) => ({ label: g, v }))
+  const kindRows = Object.entries(kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: KIND_LABEL[k], v }))
+  const everyone = profiles.length > 1 ? profiles.map(p => {
+    const s = p === person ? sum : watchLog.summary(p.id, range)
+    const best = Object.entries(s.perItem).sort((a, b) => b[1] - a[1]).map(([id]) => find(id)).find(Boolean)
+    return { p, v: s.total, best }
+  }).sort((a, b) => b.v - a.v) : []
+  const youAll = watchLog.summary(person.id, 'all').total
+
+  const body = !youAll
+    ? `<div class="empty-hero small"><p>Nothing watched yet.</p><p class="muted">Stats fill in as ${person === meProfile() ? 'you watch' : esc(person.name) + ' watches'}: time spent, what’s watched most, favourite genres.</p><div class="btns" style="justify-content:center"><a class="btn primary" href="/">Find something to watch</a></div></div>`
+    : `<div class="stat-tiles">${tiles}</div>
+      ${sum.total ? `<section class="stat-sec"><h2>Time watched</h2>${timeChart(sum, range)}</section>
+      ${topCards.length ? `<section class="stat-sec"><h2>Watched most</h2><div class="grid">${topCards.map(({ i, v }) => card(i, { square: allSquare(topCards.map(x => x.i)), sub: fmtDur(v) })).join('')}</div></section>` : ''}
+      <div class="stat-two">${kindRows.length > 1 ? `<section class="stat-sec"><h2>What kind</h2>${hbars(kindRows)}</section>` : ''}
+      ${genreRows.length ? `<section class="stat-sec"><h2>Favourite genres</h2>${hbars(genreRows)}<p class="muted small">From IMDb genres, by time watched.</p></section>` : ''}</div>`
+      : `<p class="empty">Nothing watched ${range === 'all' ? 'yet' : 'in this time'}. <a class="link" href="${q({ range: 'all' })}">See all time →</a></p>`}`
+  const house = everyone.length ? `<section class="stat-sec"><h2>Everyone <span class="muted small">${RANGES[range].toLowerCase()}</span></h2>${hbars(everyone.map(e => ({ ...e, label: e.p.name })), {
+    label: e => `<a href="${q({ who: e.p.id })}">${avatar(e.p)} ${esc(e.p.name)}</a>${e.best ? `<span class="muted small hb-sub">most: ${esc(e.best.title)}</span>` : ''}`
+  })}</section>` : ''
+  res.send(page('Stats', `<div class="browse narrow-browse stats-page"><h1>${person === meProfile() ? 'Your stats' : `${esc(person.name)}’s stats`}</h1>
+    <p class="muted">Time counts only what was actually played. Skipping ahead or leaving something paused doesn’t count.</p>
+    ${people}${tabs}${body}${house}</div>`, { nav: 'stats' }))
 })
 
 function markOpened (item, idx) {
@@ -2605,7 +2741,7 @@ app.get('/status', (req, res) => {
     <h2 id="artwork">Posters &amp; info</h2><div data-live="art">${artworkStatus()}</div>
     <h2>IMDb ratings</h2><div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
     ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}</div>
-    <h2>Library</h2><p><a class="btn small" href="/tidy">Library check: bad files, duplicates, names →</a></p><p class="muted" data-live="library">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} book${count('book') === 1 ? '' : 's'} · ${count('other') + count('auto')} other · ${folders.length} folder${folders.length === 1 ? '' : 's'} watched</p></div>`,
+    <h2>Library</h2><p><a class="btn small" href="/tidy">Library check: bad files, duplicates, names →</a> <a class="btn small" href="/stats">Stats: what everyone watches →</a></p><p class="muted" data-live="library">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} book${count('book') === 1 ? '' : 's'} · ${count('other') + count('auto')} other · ${folders.length} folder${folders.length === 1 ? '' : 's'} watched</p></div>`,
   { nav: 'status' }))
 })
 

@@ -157,6 +157,27 @@ things in Discover. **Collections** in the menu shows them all, and everyone in 
 - Deleting a collection never removes anything from your library. If a film leaves the library, it
   leaves its collections too, unless another version of it is still there, which then takes its place.
 
+## Stats
+
+**Your stats** (the link at the bottom of Home, or **Stats** on the Status and People pages) shows, for
+this week, month, year or all time:
+
+- time watched, films and episodes finished, and how many days in a row you've watched something
+- a chart of time watched each day (or month), with the numbers as a table under it
+- what you watched most, what kind (films, TV, music, books) and your favourite genres (from IMDb)
+- **Everyone**: how much each person watched and their top title. Tap a person to see their stats.
+
+Only time actually played counts: skipping ahead, or leaving something paused, doesn't. Things you
+watched before stats existed are counted from where you got to. Stats are kept for each person in
+`history.json`, next to their progress.
+
+## Taking things off Continue
+
+Started something and don't want to finish it? Press **×** on its poster in the **Continue** row (or on
+the big picture at the top of Home). **Undo** puts it back. It comes back by itself if you watch it again,
+and your place is kept. On a title's page there's also **Remove from Continue**, and **Forget my place**
+to start from the beginning next time.
+
 ## People (profiles)
 
 Click the square with your initial (top right), then **Add person**. Everyone gets their own
@@ -395,5 +416,6 @@ a file.
 
 - `server.js`: the server (library, importing, your files, streaming, Discover, login)
 - `sources.js`: the online sources used by Discover; add your own here
+- `stats.js`: watch history for stats (time played per day, what was finished)
 - `collections.js`: collections and film-series suggestions (saved in `data/collections.json`)
 - `public/`: the dark theme stylesheet, video/audio player, album player and EPUB reader

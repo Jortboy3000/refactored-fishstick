@@ -242,3 +242,35 @@ document.querySelectorAll('form[data-auto]').forEach(function (form) {
   if (btn) btn.hidden = true
   form.addEventListener('change', function () { form.submit() })
 })
+
+// Take something off Continue (× on its poster). Undo puts it back.
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest('[data-drop]')
+  if (!btn) return
+  e.preventDefault()
+  var token = (document.querySelector('meta[name=csrf]') || {}).content
+  var id = btn.getAttribute('data-drop')
+  var post = function (hide) {
+    return fetch('/api/continue', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify({ id: id, hide: hide }) })
+      .then(function (r) { if (!r.ok) throw new Error(r.status) })
+  }
+  btn.disabled = true
+  post(true).then(function () {
+    if (btn.hasAttribute('data-reload')) return location.reload()
+    var box = btn.closest('.card-box')
+    var shelf = box && box.closest('.shelf')
+    if (box) { box.classList.add('gone'); setTimeout(function () { box.remove(); if (shelf && !shelf.querySelector('.card-box')) shelf.remove() }, 220) }
+    undoToast('Removed from Continue', function () { post(false).then(function () { location.reload() }) })
+  }).catch(function () { btn.disabled = false; toast('Couldn’t remove it') })
+})
+function undoToast (text, undo) {
+  var t = document.getElementById('undo-toast')
+  if (!t) { t = document.createElement('div'); t.id = 'undo-toast'; t.setAttribute('role', 'status'); document.body.appendChild(t) }
+  t.innerHTML = ''
+  t.appendChild(document.createTextNode(text))
+  var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Undo'
+  b.addEventListener('click', function () { t.classList.remove('show'); undo() })
+  t.appendChild(b)
+  t.classList.add('show')
+  clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show') }, 6000)
+}
