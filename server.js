@@ -19,6 +19,7 @@ import * as art from './artwork.js'
 import QRCode from 'qrcode'
 import * as localname from './localname.js'
 import * as tailscale from './tailscale.js'
+import { parseEp, epLabel, epCompare, showKey } from './episodes.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -61,6 +62,10 @@ let watchlist = readJson(WATCHLIST, []) // [{ id, at, title, poster, type, src, 
 const saveWatchlist = () => { fs.writeFileSync(WATCHLIST, JSON.stringify(watchlist)); artworkSoon() }
 const onList = id => watchlist.some(w => w.id === id)
 const PROGRESS = path.join(DATA, 'progress.json')
+// Where each show's intro starts and ends, learned when you skip it once
+const INTROS = path.join(DATA, 'intros.json')
+const intros = readJson(INTROS, {})
+const introKey = item => showKey(item.title) || `item:${item.id}`
 let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
 let progressTimer
 const saveProgress = () => {
@@ -190,6 +195,8 @@ function getTorrent (item, timeoutMs = 90_000) {
       let changed = false
       if (!item.title || item.title === 'Untitled') { item.title = t.name; changed = true }
       if (item.type === 'auto') { item.type = guessType(t.files); changed = true }
+      const paths = t.files.map(f => f.path)
+      if (JSON.stringify(item.paths) !== JSON.stringify(paths)) { item.paths = paths; changed = true }
       if (changed) save()
       resolve(t)
     })
@@ -481,14 +488,14 @@ const VIDEO_SORTS_DISC = ['best', 'rating', 'popular', 'source', 'newest', 'olde
 const OTHER_SORTS_DISC = ['source', 'newest', 'oldest', 'title']
 
 // Poster card. A coloured placeholder with the title is drawn when there's no cover.
-function card (i, { pct, sub, square } = {}) {
+function card (i, { pct, sub, square, href } = {}) {
   const cover = coverUrl(i)
   const art = cover
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
   const saved = onList(i.id)
   const wl = i.live ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
-  return `<div class="card-box">${wl}<a class="card${square ? ' square' : ''}" href="/item/${i.id}">
+  return `<div class="card-box">${wl}<a class="card${square ? ' square' : ''}" href="${href || `/item/${i.id}`}">
     <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}${(r => r ? `<span class="rating" title="IMDb ${r.rating} · ${fmtVotes(r.votes)} votes">★ ${r.rating.toFixed(1)}</span>` : '')(ratingFor(i))}
     ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
     <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a></div>`
@@ -593,17 +600,71 @@ app.post('/logout', checkCsrf, (req, res) => {
 
 // ------------------------------------------------------------------ library
 const filePct = p => (p && p.dur ? Math.min(p.pos / p.dur, 1) : p?.pct ?? 0)
-function continueItems () {
-  return Object.entries(progress)
-    .map(([id, p]) => ({ item: find(id), p, f: p.files?.[p.idx] }))
-    .filter(x => x.item && x.f && filePct(x.f) < 0.95)
-    .sort((a, b) => b.p.at - a.p.at)
+// File paths without waiting on a torrent (its list is remembered from the last time it loaded)
+function knownPaths (item) {
+  if (item.origin === 'torrent') return loaded.get(item.id)?.files.map(f => f.path) || item.paths || null
+  if (item.origin === 'remote') return item.files.map(f => f.name)
+  return item.files
 }
+
+// The videos of an item in watching order: season, episode, then name
+const videoRows = paths => paths.map((p, idx) => ({ path: p, idx, ep: parseEp(p) })).filter(r => kind(r.path) === 'video').sort(epCompare)
+
+// Another download of the same show with the following episode ("Show S01E03" after "Show S01E02")
+function nextItemEp (item) {
+  const key = showKey(item.title)
+  const cur = parseEp(item.title.replace(/ /g, '.'))
+  if (!key || !cur) return null
+  let best = null
+  for (const o of catalog) {
+    if (o === item || showKey(o.title) !== key) continue
+    const e = parseEp(o.title.replace(/ /g, '.'))
+    if (!e || epCompare({ ep: e, path: '' }, { ep: cur, path: '' }) <= 0) continue
+    if (Object.values(progress[o.id]?.files || {}).some(f => filePct(f) >= 0.95)) continue
+    if (!best || epCompare({ ep: e, path: '' }, { ep: best.ep, path: '' }) < 0) best = { item: o, ep: e }
+  }
+  if (!best) return null
+  const rows = videoRows(knownPaths(best.item) || [])
+  return { item: best.item, idx: rows[0]?.idx ?? null, ep: best.ep, name: rows[0] ? niceName(rows[0].path) : best.item.title }
+}
+
+// After the file at idx: the next video in this item, else the next episode in another download
+function episodeAfter (item, idx, paths = knownPaths(item)) {
+  const rows = paths ? videoRows(paths) : []
+  const at = rows.findIndex(r => r.idx === idx)
+  if (at >= 0 && rows[at + 1]) { const r = rows[at + 1]; return { item, idx: r.idx, ep: r.ep, name: niceName(r.path) } }
+  if (at >= 0 && at === rows.length - 1) return nextItemEp(item)
+  return null
+}
+
+// What "Continue" shows: things half-watched, and the next episode of shows you finished an episode of
+function continueItems () {
+  const out = []
+  for (const [id, p] of Object.entries(progress)) {
+    const item = find(id); const f = p.files?.[p.idx]
+    if (!item || !f) continue
+    const paths = knownPaths(item)
+    if (filePct(f) < 0.95) {
+      const ep = paths && kind(paths[p.idx] || '') === 'video' && videoRows(paths).length > 1 ? parseEp(paths[p.idx]) : null
+      out.push({ item, p, f, idx: p.idx, ep })
+      continue
+    }
+    const next = episodeAfter(item, p.idx, paths)
+    if (!next || next.idx == null) continue
+    const nf = progress[next.item.id]?.files?.[next.idx]
+    if (filePct(nf) >= 0.95) continue
+    out.push({ item: next.item, p, f: nf || {}, idx: next.idx, ep: next.ep, name: next.name, next: true })
+  }
+  // One entry per item, most recent first
+  const seen = new Set()
+  return out.sort((a, b) => b.p.at - a.p.at).filter(c => !seen.has(c.item.id) && seen.add(c.item.id))
+}
+const contLabel = c => c.ep ? epLabel(c.ep) : c.next ? 'Next episode' : ''
 
 // "IMDb ★ 7.8 · 1968 · Horror · Thriller" (or "Music · Your files" when there's no rating), plus time left when resuming
 function heroFacts (item, cont) {
   const r = ratingFor(item)
-  const left = cont?.f?.dur ? `${fmtTime(Math.max(0, cont.f.dur - cont.f.pos))} left` : ''
+  const left = [cont ? contLabel(cont) : '', cont?.next ? '' : cont?.f?.dur ? `${fmtTime(Math.max(0, cont.f.dur - cont.f.pos))} left` : ''].filter(Boolean).join(' · ')
   const bits = r ? [(item.year || '').slice(0, 4) || r.year, ...r.genres.slice(0, 2)] : [typeLabel(item), originName(item)]
   return `<div class="facts">${r ? `<span class="chip imdb"><b>IMDb</b> ★ ${r.rating.toFixed(1)}</span>` : ''}<span>${[left, ...bits].filter(Boolean).map(b => esc(String(b))).join(' · ')}</span></div>`
 }
@@ -649,21 +710,22 @@ app.get('/', (req, res) => {
   const hero = `<section class="hero" style="--h:${hue(heroPick.title)}">
     ${heroBg ? `<div class="hero-bg${heroBg !== cover ? ' wide' : ''}" style="background-image:url('${esc(heroBg)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="hero-body">${cover ? `<img class="hero-poster" src="${esc(cover)}" alt="">` : ''}
-      <div><p class="kicker">${heroCont ? 'Continue' : ratingFor(heroPick)?.rating >= 7 ? 'Top rated in your library' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
+      <div><p class="kicker">${heroCont?.next ? 'Up next' : heroCont ? 'Continue' : ratingFor(heroPick)?.rating >= 7 ? 'Top rated in your library' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
       ${heroFacts(heroPick, heroCont)}
       ${heroPlot ? `<p class="desc">${esc(heroPlot)}</p>` : ''}
-      <div class="btns"><a class="btn primary" href="/item/${heroPick.id}/start">${ICON.play} ${heroCont ? 'Resume' : 'Play'}</a>
+      <div class="btns"><a class="btn primary" href="${heroCont ? `/item/${heroPick.id}/view/${heroCont.idx}` : `/item/${heroPick.id}/start`}">${ICON.play} ${heroCont?.next ? `Play ${contLabel(heroCont) || 'next'}` : heroCont ? 'Resume' : 'Play'}</a>
       <a class="btn" href="/item/${heroPick.id}">${ICON.info} More info</a></div></div></div></section>`
 
   const byType = t => recent.filter(i => i.type === t).slice(0, 30)
   const contSub = c => {
     const f = c.f
-    return f.dur ? `${fmtTime(f.dur - f.pos)} left` : f.pct ? `${Math.round(f.pct * 100)}% read` : ''
+    const left = c.next ? 'up next' : f.dur ? `${fmtTime(f.dur - f.pos)} left` : f.pct ? `${Math.round(f.pct * 100)}% read` : ''
+    return [contLabel(c), left].filter(Boolean).join(' · ')
   }
   const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
   const topRated = best.filter(e => e.r.rating >= 7 && e.r.votes >= 1000).slice(0, 20).map(e => e.i)
   res.send(page('Home', hero + `<div class="rows">
-    ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
+    ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: c.next ? undefined : filePct(c.f), sub: contSub(c), href: `/item/${i.id}/view/${c.idx}` } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
     ${row('Recently added', recent.slice(0, 20), null)}
     ${topRated.length >= 4 ? row('Top rated', topRated, '/?type=video&sort=best') : ''}
@@ -825,7 +887,10 @@ function sidecarSubs (files, idx) {
 const hasSubs = (item, files, idx) => sidecarSubs(files, idx).length > 0 || subs.tracks(item.id, idx).length > 0
 
 const niceName = p => path.basename(p, path.extname(p)).replace(/[._]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]?\s+(?=\S)/, '').trim() || path.basename(p)
-const byPath = (a, b) => a.f.path.localeCompare(b.f.path, undefined, { numeric: true })
+// Videos go in season/episode order; everything else by name (numbers compared as numbers)
+const byPath = (a, b) => a.k === 'video' && b.k === 'video'
+  ? epCompare({ ep: parseEp(a.f.path), path: a.f.path }, { ep: parseEp(b.f.path), path: b.f.path })
+  : a.f.path.localeCompare(b.f.path, undefined, { numeric: true })
 const indexed = files => files.map((f, idx) => ({ f, idx, k: kind(f.name) }))
 const playable = r => ['video', 'audio', 'pdf', 'epub', 'text'].includes(r.k) && !r.f.missing
 
@@ -833,12 +898,16 @@ const playable = r => ['video', 'audio', 'pdf', 'epub', 'text'].includes(r.k) &&
 function startTarget (item, files) {
   const p = progress[item.id]
   if (p && files[p.idx] && filePct(p.files?.[p.idx]) < 0.95) return `/item/${item.id}/view/${p.idx}`
+  if (p && files[p.idx]) {
+    const n = episodeAfter(item, p.idx, files.map(f => f.path))
+    if (n && n.item === item && filePct(p.files?.[n.idx]) < 0.95) return `/item/${item.id}/view/${n.idx}`
+  }
   const rows = indexed(files).filter(playable)
   const audio = rows.filter(r => r.k === 'audio')
   if (audio.length > 1 && !rows.some(r => r.k === 'video')) return `/item/${item.id}/play`
   // Next unfinished episode if some are done, else the first one
   const order = { video: 0, audio: 1, epub: 2, pdf: 3, text: 4 }
-  const main = rows.sort((a, b) => order[a.k] - order[b.k] || byPath(a, b))
+  const main = rows.sort((a, b) => order[a.k] - order[b.k] || epCompare({ ep: parseEp(a.f.path), path: a.f.path }, { ep: parseEp(b.f.path), path: b.f.path }))
   const pick = main.find(r => r.k === main[0]?.k && filePct(p?.files?.[r.idx]) < 0.95) || main[0]
   return pick ? `/item/${item.id}/view/${pick.idx}` : `/item/${item.id}`
 }
@@ -924,19 +993,23 @@ app.get('/item/:id', async (req, res) => {
   const label = item.live ? 'Stream' : media.length === 1 ? 'File' : media.every(r => r.k === 'audio') ? (item.src === 'podcasts' ? 'Episodes' : 'Tracks') : media.every(r => r.k === 'video') ? 'Episodes' : 'Files'
   const resuming = prog && files[prog.idx] && filePct(prog.files?.[prog.idx]) < 0.95
   const audioCount = media.filter(r => r.k === 'audio').length
+  // Finished an episode: the button and the list point at the one after it
+  const upNext = !resuming && prog && files[prog.idx] ? episodeAfter(item, prog.idx, files.map(f => f.path)) : null
+  const nextHere = upNext && upNext.item === item && filePct(prog.files?.[upNext.idx]) < 0.95 ? upNext : null
+  const marked = nextHere ? nextHere.idx : prog?.idx
 
   const list = rows.map(({ f, idx, k }, n) => {
     const fp = prog?.files?.[idx]
     const pct = filePct(fp)
     const name = niceName(f.path)
     const folder = path.dirname(f.path) !== '.' ? `<span class="muted small">${esc(path.dirname(f.path))}</span>` : ''
-    return `<li${prog?.idx === idx ? ' class="current"' : ''}><a href="/item/${item.id}/view/${idx}">
+    return `<li${marked === idx ? ' class="current"' : ''}><a href="/item/${item.id}/view/${idx}">
       <span class="num">${pct >= 0.95 ? '✓' : n + 1}</span>
       <span class="ep"><span class="ep-title">${esc(name)}</span>${folder}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span>
       <span class="muted small">${k === 'other' ? 'download · ' : ''}${f.length ? fmtBytes(f.length) : ''}${isTorrent && f.progress > 0 ? ` · ${Math.round(f.progress * 100)}% cached` : ''}</span></a></li>`
   }).join('')
 
-  const resumeLabel = item.live ? 'Listen live' : resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : item.type === 'book' ? 'Read' : 'Play'
+  const resumeLabel = item.live ? 'Listen live' : nextHere ? `Play ${epLabel(nextHere.ep) || 'next episode'}` : resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : item.type === 'book' ? 'Read' : 'Play'
   const listBtn = item.live ? '' : `<button type="button" class="btn wl-big${onList(item.id) ? ' on' : ''}" data-wl="${esc(item.id)}" data-snap="${esc(JSON.stringify({ title: item.title, poster: item.poster || '', type: item.type, src: item.src || '', year: item.year || '' }))}" aria-pressed="${onList(item.id)}">${onList(item.id) ? ICON.bookmarked + ' On My List' : ICON.bookmark + ' My List'}</button>`
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
@@ -1043,6 +1116,73 @@ app.get('/item/:id/play', async (req, res) => {
     </div></div></section>`, { scripts: ['/static/progress.js', '/static/playlist.js'] }))
 })
 
+// Everything the player needs for one file; also sent as JSON when the next episode
+// loads in place (so fullscreen and the "allowed to play" state carry over)
+function playInfo (item, files, idx) {
+  const f = files[idx]
+  const k = kind(f.name)
+  const fp = progress[item.id]?.files?.[idx] || {}
+  const tracks = [
+    ...sidecarSubs(files, idx).map(({ s, i }) => ({ src: `/subs/${item.id}/${i}`, label: path.basename(s.name) })),
+    ...subs.tracks(item.id, idx).map(t => ({ src: `/gensubs/${item.id}/${t.name}`, label: t.label, lang: t.lang && t.lang !== 'und' ? t.lang : '' }))
+  ].slice(0, 20)
+  const same = indexed(files).filter(r => r.k === k && !r.f.missing).sort(byPath)
+  const at = same.findIndex(r => r.idx === idx)
+  const prev = at > 0 ? same[at - 1] : null
+  let next = null
+  if (k === 'video') {
+    const n = episodeAfter(item, idx, files.map(x => x.path))
+    if (n && n.idx != null) next = { id: n.item.id, idx: n.idx, title: n.name, label: epLabel(n.ep), url: `/item/${n.item.id}/view/${n.idx}`, art: coverUrl(n.item) || '' }
+  } else if (same[at + 1]) {
+    const r = same[at + 1]
+    next = { id: item.id, idx: r.idx, title: niceName(r.f.name), label: '', url: `/item/${item.id}/view/${r.idx}`, art: '' }
+  }
+  const ep = k === 'video' && (same.length > 1 || showKey(item.title)) ? parseEp(f.path) || parseEp(item.title.replace(/ /g, '.')) : null
+  const intro = k === 'video' && ep ? intros[introKey(item)] : null
+  return {
+    id: item.id,
+    idx,
+    kind: k,
+    src: `/stream/${item.id}/${idx}`,
+    url: `/item/${item.id}/view/${idx}`,
+    title: niceName(f.name),
+    label: epLabel(ep),
+    heading: ep && !/\bs\d+\s*e\d+|\b\d+x\d+/i.test(niceName(f.name)) ? `${epLabel(ep)} · ${niceName(f.name)}` : niceName(f.name),
+    show: item.title,
+    back: `/item/${item.id}`,
+    art: coverUrl(item) || '',
+    start: fp.dur && fp.pos / fp.dur < 0.95 ? fp.pos : 0,
+    tracks,
+    prev: prev ? `/item/${item.id}/view/${prev.idx}` : '',
+    next,
+    intro: intro ? { start: intro.start, end: intro.end } : null,
+    note: [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
+      ext(f.name) === 'mkv' ? 'MKV only plays if your browser supports the codecs inside (H.264/AAC usually work).' : ''].filter(Boolean).join(' ')
+  }
+}
+
+app.get('/api/play/:id/:idx', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.sendStatus(404)
+  let files
+  try { files = await getFiles(item) } catch { return res.sendStatus(504) }
+  const idx = Number(req.params.idx)
+  if (!files[idx] || !['video', 'audio'].includes(kind(files[idx].name))) return res.sendStatus(404)
+  markOpened(item, idx)
+  res.json(playInfo(item, files, idx))
+})
+
+// "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
+app.post('/api/intro', express.json({ limit: '1kb' }), (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const item = find(req.body?.id)
+  const from = Number(req.body?.from); const to = Number(req.body?.to)
+  if (!item || !(from >= 0 && from < 600 && to - from >= 15 && to - from <= 240)) return res.sendStatus(400)
+  intros[introKey(item)] = { start: Math.round(from), end: Math.round(to), at: Date.now() }
+  fs.writeFile(INTROS, JSON.stringify(intros), () => {})
+  res.sendStatus(204)
+})
+
 app.get('/item/:id/view/:idx', async (req, res) => {
   const item = await loadItem(req, res)
   if (!item) return
@@ -1055,36 +1195,26 @@ app.get('/item/:id/view/:idx', async (req, res) => {
   const k = kind(f.name)
   const fp = progress[item.id]?.files?.[idx] || {}
   const name = niceName(f.name)
-  const bar = extra => `<div class="player-bar"><a class="back" href="/item/${item.id}">${ICON.back}<span>${esc(item.title)}</span></a>
-    <div class="player-title">${esc(name)}</div>${extra || '<span></span>'}</div>`
+  const bar = (extra, heading = name) => `<div class="player-bar"><a class="back" id="back-link" href="/item/${item.id}">${ICON.back}<span id="back-title">${esc(item.title)}</span></a>
+    <div class="player-title" id="player-title">${esc(heading)}</div>${extra || '<span></span>'}</div>`
 
   if (k === 'video' || k === 'audio') {
-    // Subtitles: files that came with it first, then ones pulled out of the video or made by Whisper
-    const tracks = [
-      ...sidecarSubs(files, idx).map(({ s, i }) => ({ src: `/subs/${item.id}/${i}`, label: path.basename(s.name) })),
-      ...subs.tracks(item.id, idx).map(t => ({ src: `/gensubs/${item.id}/${t.name}`, label: t.label, lang: t.lang }))
-    ].slice(0, 20).map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang && t.lang !== 'und' ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
-    // Next file of the same kind, for "next episode"
-    const same = indexed(files).filter(r => r.k === k && !r.f.missing).sort(byPath)
-    const at = same.findIndex(r => r.idx === idx)
-    const next = same[at + 1]
-    const prev = at > 0 ? same[at - 1] : null
+    const info = playInfo(item, files, idx)
     const controls = `<div class="player-tools">
-      ${prev ? `<a class="tool" href="/item/${item.id}/view/${prev.idx}" title="Previous" aria-label="Previous">${ICON.prev}</a>` : ''}
+      <a class="tool" id="prev-link" href="${info.prev || '#'}" title="Previous" aria-label="Previous"${info.prev ? '' : ' hidden'}>${ICON.prev}</a>
       <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
-      ${next ? `<a class="tool" id="next-link" href="/item/${item.id}/view/${next.idx}" title="Next (N)" aria-label="Next">${ICON.next}<span>Next</span></a>` : ''}</div>`
-    const start = fp.dur && fp.pos / fp.dur < 0.95 ? fp.pos : 0
-    const attrs = `id="player" controls autoplay preload="auto" src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${start}" data-title="${esc(name)}" data-show="${esc(item.title)}" data-art="${esc(coverUrl(item) || '')}"${prev ? ` data-prev="/item/${item.id}/view/${prev.idx}"` : ''}${next ? ` data-next="/item/${item.id}/view/${next.idx}" data-next-title="${esc(path.basename(next.f.name, path.extname(next.f.name)))}"` : ''}`
-    const note = [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
-      ext(f.name) === 'mkv' ? 'MKV only plays if your browser supports the codecs inside (H.264/AAC usually work).' : ''].filter(Boolean).join(' ')
+      <a class="tool" id="next-link" href="${info.next?.url || '#'}" title="Next (N)" aria-label="Next"${info.next ? '' : ' hidden'}>${ICON.next}<span>Next</span></a></div>`
+    const tracks = info.tracks.map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
+    const attrs = `id="player" controls autoplay preload="auto" src="${info.src}" data-info="${esc(JSON.stringify(info))}"`
+    const extras = `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
     const body = k === 'video'
-      ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video><div id="upnext" class="upnext" hidden></div>
+      ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video>${extras}
          <div id="cant-play" class="cant-play" hidden><p><b>This device can’t play this file.</b></p><p class="muted small">It’s probably an MKV or a codec the browser doesn’t support. Open it in VLC or another video app instead:</p>
-           <div class="btns"><a class="btn primary" id="open-app" href="${src}">Open in another app</a><a class="btn" id="open-vlc" href="${src}">Open in VLC</a></div>
+           <div class="btns"><a class="btn primary" id="open-app" href="${info.src}">Open in another app</a><a class="btn" id="open-vlc" href="${info.src}">Open in VLC</a></div>
            <p class="muted small">No VLC? It’s free in the App Store / Play Store.</p></div></div>`
       : `<div class="stage audio-stage"><div class="album-art">${coverUrl(item) ? `<img src="${esc(coverUrl(item))}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(name)}</span></div>`}</div>
-         <audio ${attrs}>${tracks}</audio><div id="upnext" class="upnext" hidden></div></div>`
-    return res.send(page(name, bar(controls) + body + (note ? `<p class="player-note">${note}</p>` : ''),
+         <audio ${attrs}>${tracks}</audio>${extras}</div>`
+    return res.send(page(info.heading, bar(controls, info.heading) + body + `<p class="player-note" id="player-note"${info.note ? '' : ' hidden'}>${esc(info.note)}</p>`,
       { bare: true, cls: 'theater', scripts: ['/static/progress.js', '/static/player.js'] }))
   }
 

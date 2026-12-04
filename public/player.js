@@ -1,37 +1,142 @@
-// Video/audio player: resume, progress sync, next episode, auto-hiding controls bar.
+// Video/audio player: resume, progress sync, Up Next and auto-play, skip intro, auto-hiding controls bar.
 (function () {
   var p = document.getElementById('player'); if (!p) return
-  var id = p.dataset.id, idx = Number(p.dataset.idx), start = Number(p.dataset.start) || 0
-  var lastSent = 0
+  var info = {}
+  try { info = JSON.parse(p.dataset.info || '{}') } catch (e) {}
+  var lastSent = 0, lastTime = 0, ready = false
+  var $ = function (id) { return document.getElementById(id) }
+  var token = (document.querySelector('meta[name=csrf]') || {}).content
 
   p.addEventListener('loadedmetadata', function () {
+    var start = info.start || 0
     if (start > 5 && start < p.duration - 10) p.currentTime = start
+    lastTime = p.currentTime; ready = true
   })
   function send (force) {
     if (!p.duration || !isFinite(p.duration)) return
     if (!force && Math.abs(p.currentTime - lastSent) < 10) return
     lastSent = p.currentTime
-    saveProgress({ id: id, idx: idx, pos: p.currentTime, dur: p.duration }, force)
+    saveProgress({ id: info.id, idx: info.idx, pos: p.currentTime, dur: p.duration }, force)
   }
-  p.addEventListener('timeupdate', function () { send(false) })
+  p.addEventListener('timeupdate', function () { send(false); buttons(); if (!p.seeking) lastTime = p.currentTime })
   p.addEventListener('pause', function () { send(true) })
   window.addEventListener('pagehide', function () { send(true) })
 
-  // Up next: countdown when a file ends
-  var box = document.getElementById('upnext')
-  p.addEventListener('ended', function () {
-    send(true)
-    var next = p.dataset.next; if (!next || !box) return
-    var left = 8
+  // ---- Auto-play: on unless you turn it off; after 3 episodes in a row with no touch, ask "Still watching?"
+  var store = function (k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v) } catch (e) {} }
+  var autoOn = function () { return store('autoplay') !== 'off' }
+  var chain = 0
+  try { chain = Number(sessionStorage.getItem('autoChain')) || 0 } catch (e) {}
+  var setChain = function (n) { chain = n; try { sessionStorage.setItem('autoChain', n) } catch (e) {} }
+  ;['pointerdown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, function () { if (chain) setChain(0) }, true) })
+
+  var box = $('upnext'), timer = null
+  function hideBox () { clearInterval(timer); timer = null; if (box) box.hidden = true }
+  function showUpNext () {
+    var n = info.next; if (!n || !box) return
+    hideBox()
+    var still = chain >= 3
+    box.innerHTML = '<div class="upnext-row">' + (n.art && n.id !== info.id ? '<img alt="">' : '') +
+      '<div><p class="muted small" id="un-kicker"></p><p class="upnext-title"><b></b></p><p class="muted small" id="un-sub"></p></div></div>' +
+      '<div class="btns"><button class="btn primary small" id="un-play"></button><button class="ghost small" id="un-cancel">' + (still ? 'Stop' : 'Cancel') + '</button></div>' +
+      '<label class="check small"><input type="checkbox" id="un-auto"> Auto-play next episode</label>'
+    if (box.querySelector('img')) box.querySelector('img').src = n.art
+    $('un-kicker').textContent = still ? 'Still watching?' : 'Up next' + (n.label ? ' · ' + n.label : '')
+    box.querySelector('b').textContent = n.title
+    $('un-play').textContent = still ? 'Keep watching' : 'Play now'
+    $('un-auto').checked = autoOn()
+    $('un-auto').onchange = function () { store('autoplay', this.checked ? 'on' : 'off'); if (!this.checked) { clearInterval(timer); $('un-sub').textContent = '' } else if (!timer) count() }
+    $('un-play').onclick = function () { setChain(0); go(n) }
+    $('un-cancel').onclick = hideBox
     box.hidden = false
-    box.innerHTML = '<p class="muted small">Up next</p><p><b></b></p><div class="btns"><a class="btn primary small" href="' + next + '">Play now</a><button class="ghost small" id="cancel-next">Cancel</button></div><p class="muted small" id="count"></p>'
-    box.querySelector('b').textContent = p.dataset.nextTitle || 'Next'
-    var count = box.querySelector('#count')
-    var timer = setInterval(function () {
-      count.textContent = 'Starting in ' + left + 's'
-      if (left-- <= 0) { clearInterval(timer); location.href = next }
-    }, 1000)
-    box.querySelector('#cancel-next').onclick = function () { clearInterval(timer); box.hidden = true }
+    var left = 10
+    function count () {
+      var sub = $('un-sub')
+      sub.textContent = 'Starting in ' + left + 's'
+      timer = setInterval(function () {
+        left--
+        sub.textContent = 'Starting in ' + left + 's'
+        if (left <= 0) { clearInterval(timer); setChain(chain + 1); go(n) }
+      }, 1000)
+    }
+    if (autoOn() && !still) count()
+  }
+
+  // ---- Load the next file in place: fullscreen stays on and phones keep letting it play
+  function go (n) {
+    hideBox()
+    send(true)
+    var fallback = setTimeout(function () { location.href = n.url }, 15000)
+    var sub = $('un-sub'); if (sub) sub.textContent = 'Loading…'
+    fetch('/api/play/' + encodeURIComponent(n.id) + '/' + n.idx).then(function (r) {
+      if (!r.ok) throw new Error(r.status)
+      return r.json()
+    }).then(function (next) {
+      clearTimeout(fallback)
+      if (next.kind !== (p.tagName === 'VIDEO' ? 'video' : 'audio')) { location.href = n.url; return }
+      load(next)
+    }).catch(function () { clearTimeout(fallback); location.href = n.url })
+  }
+  function load (next) {
+    info = next; lastSent = 0; lastTime = 0; ready = false; introSkipped = false; skipFrom = null
+    Array.prototype.slice.call(p.querySelectorAll('track')).forEach(function (t) { t.remove() })
+    p.src = next.src
+    next.tracks.forEach(function (t, i) {
+      var el = document.createElement('track'); el.kind = 'subtitles'; el.src = t.src; el.label = t.label
+      if (t.lang) el.srclang = t.lang
+      if (i === 0) el.default = true
+      p.appendChild(el)
+    })
+    p.load()
+    var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
+    try { history.replaceState(null, '', next.url) } catch (e) {}
+    document.title = next.heading + ' · Stream'
+    if ($('player-title')) $('player-title').textContent = next.heading
+    if ($('back-link')) $('back-link').href = next.back
+    if ($('back-title')) $('back-title').textContent = next.show
+    var prev = $('prev-link'), nx = $('next-link')
+    if (prev) { prev.href = next.prev || '#'; prev.hidden = !next.prev }
+    if (nx) { nx.href = next.next ? next.next.url : '#'; nx.hidden = !next.next }
+    var note = $('player-note'); if (note) { note.textContent = next.note; note.hidden = !next.note }
+    var cp = $('cant-play'); if (cp) cp.hidden = true
+    meta()
+  }
+  p.addEventListener('ended', function () { send(true); if (info.next) showUpNext() })
+
+  // Next/previous links load in place too
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('#next-link')
+    if (a && info.next) { e.preventDefault(); setChain(0); go(info.next) }
+  })
+
+  // ---- "Skip intro" (learned) and "Next episode" near the end
+  var skipBtn = $('skip-intro'), nextBtn = $('next-ep'), introSkipped = false, skipFrom = null, skipTimer
+  function buttons () {
+    var t = p.currentTime, d = p.duration
+    if (skipBtn) {
+      var i = info.intro
+      skipBtn.hidden = !(i && !introSkipped && d > i.end * 2 && t >= Math.max(0, i.start - 2) && t < i.end - 3) || (box && !box.hidden)
+    }
+    if (nextBtn) {
+      var near = info.next && info.kind === 'video' && d > 600 && d - t <= Math.max(30, d * 0.03) && d - t > 1
+      nextBtn.hidden = !near || (box && !box.hidden)
+    }
+  }
+  if (skipBtn) skipBtn.onclick = function () { introSkipped = true; if (info.intro) p.currentTime = info.intro.end; buttons() }
+  if (nextBtn) nextBtn.onclick = function () { setChain(0); go(info.next) }
+
+  // Learn the intro: a jump of 15s–4min forward in the first 10 minutes of an episode, when it settles
+  p.addEventListener('seeking', function () {
+    if (!ready || !info.label || info.kind !== 'video') return
+    if (skipFrom === null) skipFrom = lastTime
+    clearTimeout(skipTimer)
+    skipTimer = setTimeout(function () {
+      var from = skipFrom, to = p.currentTime; skipFrom = null
+      if (introSkipped || from > 600 || to - from < 15 || to - from > 240) return
+      if (info.intro && Math.abs(info.intro.end - to) < 5) return
+      info.intro = { start: Math.round(from), end: Math.round(to) }; introSkipped = true
+      fetch('/api/intro', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify({ id: info.id, from: from, to: to }) }).catch(function () {})
+    }, 2500)
   })
 
   // Keyboard: space play/pause, arrows seek, f fullscreen, n next
@@ -41,7 +146,7 @@
     else if (e.key === 'ArrowRight' && e.target !== p) p.currentTime += 10
     else if (e.key === 'ArrowLeft' && e.target !== p) p.currentTime -= 10
     else if (e.key === 'f' && p.requestFullscreen) { document.fullscreenElement ? document.exitFullscreen() : p.requestFullscreen() }
-    else if (e.key === 'n' && p.dataset.next) location.href = p.dataset.next
+    else if (e.key === 'n' && info.next) go(info.next)
   })
 
   // Hide the top bar while a video plays and the mouse is still
@@ -69,19 +174,23 @@
   p.addEventListener('loadedmetadata', function () { if (p.playbackRate !== p.defaultPlaybackRate) p.playbackRate = p.defaultPlaybackRate })
 
   // Lock screen / headphone / car controls
+  function meta () {
+    if (!('mediaSession' in navigator)) return
+    try {
+      var art = info.art ? [{ src: new URL(info.art, location.href).href, sizes: '512x512' }] : []
+      navigator.mediaSession.metadata = new MediaMetadata({ title: info.heading || info.title || document.title, album: info.show || '', artwork: art })
+    } catch (e) {}
+  }
   if ('mediaSession' in navigator) {
     var ms = navigator.mediaSession
-    try {
-      var art = p.dataset.art ? [{ src: new URL(p.dataset.art, location.href).href, sizes: '512x512' }] : []
-      ms.metadata = new MediaMetadata({ title: p.dataset.title || document.title, album: p.dataset.show || '', artwork: art })
-    } catch (e) {}
+    meta()
     var on = function (a, f) { try { ms.setActionHandler(a, f) } catch (e) {} }
     on('play', function () { p.play() }); on('pause', function () { p.pause() })
     on('seekbackward', function (d) { p.currentTime = Math.max(0, p.currentTime - (d.seekOffset || 10)) })
     on('seekforward', function (d) { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + (d.seekOffset || 10)) })
     on('seekto', function (d) { if (d.seekTime != null) p.currentTime = d.seekTime })
-    if (p.dataset.prev) on('previoustrack', function () { location.href = p.dataset.prev })
-    if (p.dataset.next) on('nexttrack', function () { location.href = p.dataset.next })
+    on('previoustrack', function () { if (info.prev) location.href = info.prev; else p.currentTime = 0 })
+    on('nexttrack', function () { if (info.next) go(info.next) })
   }
 
   if (p.tagName === 'VIDEO') {

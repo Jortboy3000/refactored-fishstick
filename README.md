@@ -209,6 +209,16 @@ lock-screen / headphone controls on phones. Turn your phone sideways to go fulls
 Keys on a computer: Space play/pause, ←/→ skip 10 s, F fullscreen, N next.
 If a phone can't play a file (often MKV), the player offers **Open in VLC** or another app instead.
 
+**TV shows:** episodes play in season/episode order (it reads names like `S02E05`, `2x05`
+or `Season 2/05 - Title`). Finish an episode and the home page shows the next one under
+**Up next**. When an episode ends, the next starts after 10 seconds, in the same window, so
+fullscreen stays on. Untick **Auto-play next episode** to turn that off. After three episodes
+in a row without touching anything it asks **Still watching?**. Separate downloads of the same
+show (e.g. `Show.S01E02` and `Show.S01E03`) follow on from each other too.
+
+**Skip intro** learns from you: skip past a show's intro once (jump forward in the first few
+minutes), and the next episodes offer a **Skip intro** button at that spot.
+
 Open an item to see its files. Torrents don't download anything until you open
 a file.
 
