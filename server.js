@@ -4,7 +4,6 @@
 import express from 'express'
 import multer from 'multer'
 import compression from 'compression'
-import WebTorrent from 'webtorrent'
 import { XMLParser } from 'fast-xml-parser'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -32,7 +31,10 @@ import * as transcode from './transcode.js'
 import * as cast from './cast.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
-const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
+// The web version (Vercel): online sources only. No torrents, no files from your computer, no TV
+// casting, no IMDb ratings (too big to download there), and what it remembers starts over now and then.
+export const CLOUD = !!process.env.VERCEL
+const DATA = process.env.DATA_DIR || (CLOUD ? '/tmp/stream-data' : path.join(ROOT, 'data'))
 const CACHE = path.join(DATA, 'cache')
 const TORRENTS = path.join(DATA, 'torrents')
 const UPLOADS = path.join(DATA, 'uploads')
@@ -59,7 +61,10 @@ function checkPassword (pw) {
   return crypto.timingSafeEqual(crypto.scryptSync(pw, Buffer.from(salt, 'hex'), 32), Buffer.from(hex, 'hex'))
 }
 const saveNetwork = () => fs.writeFileSync(NETWORK, JSON.stringify(network))
-imdb.init(DATA)
+if (!CLOUD) imdb.init(DATA)
+// Secrets that have to be the same on every copy of the web version (it runs several at once)
+const STABLE = CLOUD ? crypto.createHash('sha256').update('stream-web:' + ENV_PASSWORD).digest() : crypto.randomBytes(32)
+const sign = v => crypto.createHmac('sha256', STABLE).update(String(v)).digest('hex').slice(0, 32)
 swarm.init(DATA)
 collections.init(DATA)
 
@@ -340,7 +345,9 @@ function guessType (files) {
 
 // ------------------------------------------------------------------ torrents
 // More connections than the default 55, so popular torrents fill your connection
-const client = new WebTorrent({ maxConns: 100 })
+const client = CLOUD
+  ? { on () {}, add () { throw new Error('Torrents don’t work on the web version of Stream') }, destroy (cb) { cb?.() }, downloadSpeed: 0, uploadSpeed: 0, torrents: [] }
+  : new (await import('webtorrent')).default({ maxConns: 100 })
 client.on('error', err => console.error('torrent client:', err.message))
 const active = new Map() // item id -> Promise<torrent>
 const loaded = new Map() // item id -> torrent, once metadata is in
@@ -713,8 +720,8 @@ ${bare ? '' : kidsMode() ? kidsTopbar(nav) : `<header class="topbar"><button typ
 <nav class="links">${[['', 'Home'], ['video', 'Movies & TV'], ['audio', 'Music'], ['book', 'Books']].map(([t, l]) =>
     `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/list"${nav === 'list' ? ' class="on"' : ''}>My List</a><a href="/collections"${nav === 'collections' ? ' class="on"' : ''}>Collections</a><a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
 <form class="find" action="/search" method="get" role="search">${ICON.search}<input name="q" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"><div id="suggest" class="suggest" role="listbox" hidden></div></form>
-<a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
-<a class="icon-btn${nav === 'phone' ? ' on' : ''}" href="/phone" title="Use on your phone">${ICON.phone}<span>Phone</span></a>
+${CLOUD ? '' : `<a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
+<a class="icon-btn${nav === 'phone' ? ' on' : ''}" href="/phone" title="Use on your phone">${ICON.phone}<span>Phone</span></a>`}
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
 ${(p => `<a class="who-btn" href="/profiles" title="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}" aria-label="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}">${avatar(p)}</a>`)(meProfile())}
 </header>`}
@@ -727,7 +734,7 @@ const kidsTopbar = nav => `<header class="topbar"><button type="button" class="a
 ${(p => `<a class="who-btn" href="/profiles" title="${esc(p.name)}" aria-label="Watching as ${esc(p.name)}">${avatar(p)}</a>`)(meProfile())}
 </header>`
 
-const csrf = crypto.randomBytes(16).toString('hex') // one token per server run; blocks cross-site form posts
+const csrf = CLOUD ? sign('csrf') : crypto.randomBytes(16).toString('hex') // one token per server run; blocks cross-site form posts
 const csrfField = `<input type="hidden" name="csrf" value="${csrf}">`
 const typeOptions = sel => ['auto', ...TYPES].map(t => `<option value="${t}"${t === sel ? ' selected' : ''}>${t === 'auto' ? 'Detect automatically' : cap(t)}</option>`).join('')
 const errorPage = (msg, back = '/add') => page('Error', `<div class="narrow-page"><p class="error">${esc(msg)}</p><p><a href="${back}">← Back</a></p></div>`)
@@ -744,7 +751,12 @@ function isPrivate (ip = '') {
   return ip === '::1' || /^127\./.test(ip) || /^10\./.test(ip) || /^192\.168\./.test(ip) ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^169\.254\./.test(ip) || tailscale.isTailscaleIp(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)
 }
-app.use((req, res, next) => (isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')))
+app.use((req, res, next) => {
+  if (!CLOUD) return isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')
+  // On the web anyone can reach it, so a password is a must
+  if (!ENV_PASSWORD) return res.status(503).type('text/plain').end('Stream needs a password on the web. Set PASSWORD in the Vercel project settings (Environment Variables), then redeploy.')
+  next()
+})
 
 // TVs fetch videos, subtitles and pictures through /c/<secret>/…: no login needed for those
 // (a TV can't type a password), and other sites' players (the Chromecast's) are allowed to read them
@@ -761,7 +773,7 @@ app.use(`/c/${CAST_TOKEN}`, (req, res, next) => {
 
 app.use((req, res, next) => {
   res.set({
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'self'; form-action 'self'",
+    'Content-Security-Policy': `default-src 'self'; img-src 'self' https: http: data: blob:; media-src 'self' blob:${CLOUD ? ' https:' : ''}; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'self'; form-action 'self'`,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer'
   })
@@ -814,7 +826,7 @@ const saveSessions = () => fs.writeFileSync(SESSIONS, JSON.stringify([...session
 const INTERNAL = crypto.randomBytes(24).toString('hex') // lets the subtitle maker (ffmpeg) read streams
 // "On this computer": a direct connection from this machine. Requests passed on by a proxy
 // running here (like Tailscale's HTTPS) come from other devices, so they don't count.
-const fromHere = req => isLoopback(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['x-forwarded-proto']
+const fromHere = req => !CLOUD && isLoopback(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['x-forwarded-proto']
 const internal = req => fromHere(req) && typeof req.headers['x-internal'] === 'string' && sameSecret(req.headers['x-internal'], INTERNAL)
 const loginFails = new Map()
 const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p.length === 2))
@@ -822,6 +834,7 @@ const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').
 
 app.get('/login', (req, res) => res.send(page('Log in', `<div class="login"><div class="brand big"><b>▶</b> Stream</div>
   <form method="post" action="/login" class="panel"><label>Password<input type="password" name="password" autofocus></label><button class="primary wide">Log in</button></form></div>`, { bare: true, cls: 'center' })))
+const signedLogin = t => { if (!CLOUD || !t) return false; const [tok, sig] = String(t).split('.'); return !!sig && sig === sign('login:' + tok) }
 app.post('/login', (req, res) => {
   const ip = req.socket.remoteAddress
   const fails = (loginFails.get(ip) || []).filter(t => Date.now() - t < 5 * 60_000)
@@ -830,13 +843,13 @@ app.post('/login', (req, res) => {
     loginFails.set(ip, [...fails, Date.now()])
     return res.status(401).send(errorPage('Wrong password.', '/login'))
   }
-  const token = crypto.randomBytes(24).toString('hex')
-  sessions.add(tokenHash(token))
-  saveSessions()
-  res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
+  let token = crypto.randomBytes(24).toString('hex')
+  if (CLOUD) token = `${token}.${sign('login:' + token)}` // every copy of the web version can check it
+  else { sessions.add(tokenHash(token)); saveSessions() }
+  res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${CLOUD ? '; Secure' : ''}`).redirect('/')
 })
 app.use((req, res, next) => {
-  if (!hasPassword() || fromHere(req) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req) || req.cast) return next()
+  if (!hasPassword() || fromHere(req) || sessions.has(tokenHash(cookie(req).ts_session)) || signedLogin(cookie(req).ts_session) || internal(req) || req.cast) return next()
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
@@ -874,10 +887,8 @@ const safeNext = n => (typeof n === 'string' && /^\/(?![\/\\])/.test(n) && !/^\/
 // A child's profile can watch, save to My List and carry on where they were. Everything else
 // (adding or removing things, settings, switching person) asks for a grown-up first: a sum most
 // small children can't do. Not a lock, just a speed bump. A right answer counts for 15 minutes.
-const grownUps = new Map() // token -> until
-const GU_SECRET = crypto.randomBytes(16)
-const grownUp = req => { const t = cookie(req).gu; const u = t && grownUps.get(t); return !!u && u > Date.now() }
-const sumSig = (a, b, t) => crypto.createHmac('sha256', GU_SECRET).update(`${a}x${b}@${t}`).digest('hex').slice(0, 16)
+const grownUp = req => { const [until, sig] = String(cookie(req).gu || '').split('.'); return !!sig && sig === sign('gu:' + until) && Number(until) > Date.now() }
+const sumSig = (a, b, t) => sign(`sum:${a}x${b}@${t}`).slice(0, 16)
 function askGrownUp (req, why, next = req.originalUrl) {
   const a = 6 + crypto.randomInt(14); const b = 3 + crypto.randomInt(7); const t = Date.now()
   return page('Ask a grown-up', `<div class="grownup"><div class="grownup-face" aria-hidden="true">🙋</div>
@@ -896,9 +907,8 @@ app.post('/grownup', checkCsrf, (req, res) => {
   const next = String(req.body.next || '/')
   const ok = tries.length < 5 && sig && sumSig(a, b, t) === sig && Date.now() - Number(t) < 10 * 60_000 && Number(req.body.answer) === Number(a) * Number(b)
   if (!ok) { gateTries.set(ip, [...tries, Date.now()]); return res.status(403).send(askGrownUp(req, tries.length >= 4 ? 'Too many tries. Wait a minute' : 'That’s not right', next)) }
-  const tok = crypto.randomBytes(16).toString('hex')
-  grownUps.set(tok, Date.now() + 15 * 60_000)
-  for (const [k, u] of grownUps) if (u < Date.now()) grownUps.delete(k)
+  const until = Date.now() + 15 * 60_000
+  const tok = `${until}.${sign('gu:' + until)}`
   res.append('Set-Cookie', `gu=${tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age=900`)
   res.redirect(/^\/(?![\/\\])/.test(next) ? next : '/')
 })
@@ -911,6 +921,13 @@ const timeUp = (p = meProfile()) => !!p.limit && todaySecs(p.id) >= allowance(p)
 const timeUpPage = req => page('That’s all for today', `<div class="grownup timeup-page"><div class="grownup-face" aria-hidden="true">🌙</div>
   <h1>That’s all for today</h1><p class="muted">${esc(meProfile().name)} has watched ${fmtDur(todaySecs(meProfile().id))} today. See you tomorrow!</p>
   <div class="btns" style="justify-content:center"><a class="btn primary" href="/">Home</a><a class="btn ghost" href="/kids/more?next=${encodeURIComponent(req.originalUrl)}">A grown-up can allow 30 more minutes</a></div></div>`, { cls: 'kids-gate' })
+// Things only the version on your computer can do
+app.use((req, res, next) => {
+  if (!CLOUD || !/^\/(add|bulk|import|folders|upload|phone|api\/cast)\b/.test(req.path)) return next()
+  res.status(404).send(page('Not on the web', `<div class="grownup"><div class="grownup-face" aria-hidden="true">💻</div><h1>Only on your computer</h1>
+    <p class="muted">The web version of Stream plays the free online libraries. Adding torrents and your own files, and casting to the TV, work in Stream on your computer.</p>
+    <p><a class="btn primary" href="/discover">Discover free films</a></p></div>`))
+})
 // What a child can do on their own
 const KIDS_GET_BLOCK = /^\/(add|status|tidy|phone|profiles|kids\/more)\b/
 const KIDS_POST_OK = /^\/(api\/(progress|continue|watchlist|foryou\/nope|cast\/|intro)|item\/[^/]+\/continue$|grownup$|logout$)/
@@ -1115,12 +1132,12 @@ app.get('/', (req, res) => {
 
   if (!catalog.length && me().watchlist.length && !q && !type) {
     return res.send(page('Home', `<div class="rows" style="padding-top:24px">${row('My List', listItems(), '/list')}</div>
-      <div class="empty-hero small"><p class="muted">Your library is empty. Saved online titles stream straight from their source.</p><div class="btns" style="justify-content:center"><a class="btn" href="/add">${ICON.plus} Add your own</a></div></div>`, { nav: 'home' }))
+      <div class="empty-hero small"><p class="muted">Your library is empty. Saved online titles stream straight from their source.</p><div class="btns" style="justify-content:center">${CLOUD ? '' : `<a class="btn" href="/add">${ICON.plus} Add your own</a>`}</div></div>`, { nav: 'home' }))
   }
   if (!catalog.length) {
-    return res.send(page('Home', `<div class="empty-hero"><h1>Your library is empty</h1>
-      <p>Add a folder of your own music, videos or books, or import torrents from a page or feed.</p>
-      <div class="btns" style="justify-content:center"><a class="btn primary" href="/discover">${ICON.search} Discover free movies, music &amp; books</a><a class="btn" href="/add">${ICON.plus} Add your own</a></div></div>`, { nav: 'home' }))
+    return res.send(page('Home', `<div class="empty-hero"><h1>${CLOUD ? 'Welcome to Stream' : 'Your library is empty'}</h1>
+      <p>${CLOUD ? 'Free films, TV, music and books from open online libraries. Find something in Discover and press “Add to library” to keep it here.' : 'Add a folder of your own music, videos or books, or import torrents from a page or feed.'}</p>
+      <div class="btns" style="justify-content:center"><a class="btn primary" href="/discover">${ICON.search} Discover free movies, music &amp; books</a>${CLOUD ? '' : `<a class="btn" href="/add">${ICON.plus} Add your own</a>`}</div></div>`, { nav: 'home' }))
   }
 
   // Search results or one category: a grid
@@ -2081,7 +2098,7 @@ function playInfo (item, files, idx) {
     prev: prev ? `/item/${item.id}/view/${prev.idx}` : '',
     next,
     intro: intro ? { start: intro.start, end: intro.end } : null,
-    hls: k === 'video' && !item.live ? `/hls/${item.id}/${idx}/index.m3u8` : '',
+    hls: k === 'video' && !item.live && !CLOUD ? `/hls/${item.id}/${idx}/index.m3u8` : '',
     note: [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
       ''].filter(Boolean).join(' ')
   }
@@ -2451,6 +2468,8 @@ const licenseLabel = l => {
 
 // Pass an online file through to the player, keeping seeking (Range) working
 async function relay (req, res, f) {
+  // on the web, the video comes straight from its source (Vercel can't pass hours of video through)
+  if (CLOUD && /^https:\/\//.test(f.url)) return res.redirect(302, f.url)
   const ac = new AbortController()
   res.on('close', () => ac.abort())
   const headers = { 'User-Agent': 'Mozilla/5.0 (compatible; Stream/1.0; personal media app)' }
@@ -3185,7 +3204,7 @@ function autoSubsSweep () {
   for (const id of Object.keys(auto.seen)) if (!find(id)) { delete auto.seen[id]; changed = true }
   if (changed) saveAuto()
 }
-setInterval(autoSubsSweep, 5 * 60_000).unref()
+if (!CLOUD) setInterval(autoSubsSweep, 5 * 60_000).unref()
 
 app.post('/subs/auto', checkCsrf, (req, res) => {
   const on = req.body.on === '1'
@@ -3394,6 +3413,7 @@ function listen () {
   server.closeAllConnections()
   server.once('close', start)
 }
-listen()
+if (!CLOUD) listen()
+export default app // the web version: Vercel runs the app itself
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => client.destroy(() => process.exit(0)))

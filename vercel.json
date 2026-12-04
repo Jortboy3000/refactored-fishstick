@@ -1,0 +1,12 @@
+{
+  "installCommand": "npm install --omit=optional",
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 60,
+      "includeFiles": "{public/**,node_modules/hls.js/dist/**,node_modules/epubjs/dist/**,node_modules/jszip/dist/**}"
+    }
+  },
+  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
+}
