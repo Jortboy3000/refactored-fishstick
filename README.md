@@ -102,6 +102,20 @@ library** to keep them on your shelves. No accounts or API keys are needed.
 The Internet Archive lets anyone upload, so a few items there may not be
 properly licensed. Each item page links to its source page.
 
+## Search
+
+The search box at the top searches everything at once. Suggestions appear as you type (press
+**/** to jump to it, arrow keys and Enter to pick one). It finds things by:
+
+- **Title**, even with typos (`matirx`, `keanu reaves`)
+- **People**: actors, directors, authors and artists (from the poster lookups), e.g. `keanu`
+- **Genre, year or decade**: `horror`, `1984`, `80s horror`, `90s movies`
+- **Episode and track names** inside a show or album, opening that exact file
+- **Words from the plot**: `bus explode`
+
+The results page shows matching people, everything in your library, and then results from the
+free online sources (spelling fixed to match what your library knows).
+
 ## My List
 
 Press the bookmark on any poster, or **My List** on a title's page, to save it for later. This works

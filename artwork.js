@@ -95,6 +95,19 @@ async function work () {
   while (queue.length) {
     const id = queue.shift()
     queued.delete(id)
+    if (id.startsWith('c:')) {
+      const real = id.slice(2)
+      let d; try { d = await describe(real) } catch { d = null }
+      if (!d?.imdb || !meta[real]) continue
+      try {
+        const b = await wikidata(d.imdb)
+        meta[real].cast = (b?.cast?.value || '').split('|').filter(Boolean)
+        if (!meta[real].director?.length) meta[real].director = (b?.dirs?.value || '').split('|').filter(Boolean).slice(0, 2)
+        saveMeta()
+      } catch {}
+      await sleep(GAP)
+      continue
+    }
     let d
     try { d = await describe(id) } catch { d = null }
     if (!d) continue
@@ -116,7 +129,7 @@ async function lookup (d) {
     let wikiError = null
     if (!r?.poster) {
       const w = await fromWikipedia(d).catch(e => { wikiError = e; return null })
-      r = { ...w, ...r, poster: r?.poster || w?.poster, description: r?.description || w?.description, director: r?.director?.length ? r.director : w?.director }
+      r = { ...w, ...r, poster: r?.poster || w?.poster, description: r?.description || w?.description, director: r?.director?.length ? r.director : w?.director, cast: r?.cast?.length ? r.cast : w?.cast }
     }
     // A network problem isn't "not found": throw so it's tried again soon
     if (!r?.poster && !r?.description && wikiError) throw wikiError
@@ -183,13 +196,33 @@ async function fromTmdb (d) {
 }
 
 // ------------------------------------------------------------------ Wikipedia + Wikidata (no key)
-async function fromWikipedia (d) {
-  const q = `SELECT ?article (GROUP_CONCAT(DISTINCT ?dl; separator="|") AS ?dirs) WHERE {
-    ?item wdt:P345 "${d.imdb.replace(/[^a-z0-9]/g, '')}".
+// The Wikipedia article, directors and cast for an IMDb id
+async function wikidata (imdbId) {
+  const id = String(imdbId).replace(/[^a-z0-9]/g, '')
+  const sparql = async q => (await getJson('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q), { headers: { accept: 'application/sparql-results+json' } })).results?.bindings || []
+  const [b] = await sparql(`SELECT ?article (GROUP_CONCAT(DISTINCT ?dl; separator="|") AS ?dirs) WHERE {
+    ?item wdt:P345 "${id}".
     OPTIONAL { ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>. }
-    OPTIONAL { ?item wdt:P57 ?dir. ?dir rdfs:label ?dl FILTER(lang(?dl) = "en") } } GROUP BY ?article LIMIT 1`
-  const r = await getJson('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q), { headers: { accept: 'application/sparql-results+json' } })
-  const b = r.results?.bindings?.[0]
+    OPTIONAL { ?item wdt:P57 ?dir. ?dir rdfs:label ?dl FILTER(lang(?dl) = "en") } } GROUP BY ?article LIMIT 1`)
+  if (!b) return null
+  // Cast, best known first (by how many Wikipedias have an article on them)
+  await sleep(300)
+  const cast = await sparql(`SELECT ?cl WHERE { ?item wdt:P345 "${id}"; wdt:P161 ?c. ?c wikibase:sitelinks ?sl; rdfs:label ?cl FILTER(lang(?cl) = "en") } ORDER BY DESC(?sl) LIMIT 12`).catch(() => [])
+  return { ...b, cast: { value: cast.map(c => c.cl.value).join('|') } }
+}
+
+// Older lookups saved the director but not the cast: fill that in (one small query each), for search
+export function fillCredits (ids) {
+  for (const id of ids) {
+    const m = meta[id]
+    if (!m || m.cast || m.source !== 'Wikipedia' || queued.has('c:' + id)) continue
+    queued.add('c:' + id)
+    queue.push('c:' + id)
+  }
+  if (!working) work()
+}
+async function fromWikipedia (d) {
+  const b = await wikidata(d.imdb)
   const article = b?.article?.value
   if (!article) return null
   const title = decodeURIComponent(article.split('/wiki/')[1] || '')
@@ -201,6 +234,7 @@ async function fromWikipedia (d) {
     poster: await saveImage(p.thumbnail?.source || ''),
     description: (p.extract || '').replace(/\s+/g, ' ').trim().slice(0, 900),
     director: (b.dirs?.value || '').split('|').filter(Boolean).slice(0, 2),
+    cast: (b.cast?.value || '').split('|').filter(Boolean),
     source: 'Wikipedia',
     link: article
   }
@@ -237,7 +271,7 @@ async function fromOpenLibrary (d) {
   const r = await getJson(`https://openlibrary.org/search.json?${q}&limit=3&fields=cover_i,title,author_name,first_sentence`)
   const hit = (r.docs || []).find(b => b.cover_i)
   if (!hit) return null
-  return { poster: await saveImage(`https://covers.openlibrary.org/b/id/${hit.cover_i}-L.jpg`), source: 'Open Library', description: '', director: [], cast: [] }
+  return { poster: await saveImage(`https://covers.openlibrary.org/b/id/${hit.cover_i}-L.jpg`), source: 'Open Library', description: '', director: [], cast: (hit.author_name || []).slice(0, 3) }
 }
 
 // ------------------------------------------------------------------ a frame from your own video

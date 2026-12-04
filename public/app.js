@@ -135,3 +135,77 @@ for (const d of document.querySelectorAll('.detail-more .desc')) {
     }, 4000)
   }
 }
+
+// Search box suggestions: library matches and people as you type; arrow keys + Enter to pick
+;(function () {
+  var form = document.querySelector('form.find'); if (!form) return
+  var input = form.querySelector('input[name=q]'), box = document.getElementById('suggest')
+  if (!input || !box) return
+  var timer, seq = 0, active = -1
+  function links () { return Array.prototype.slice.call(box.querySelectorAll('a')) }
+  function close () { box.hidden = true; active = -1; input.setAttribute('aria-expanded', 'false') }
+  function mark (n) {
+    var l = links(); if (!l.length) return
+    active = (n + l.length) % l.length
+    l.forEach(function (a, i) { a.classList.toggle('on', i === active); a.setAttribute('aria-selected', i === active) })
+  }
+  function el (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e }
+  function render (q, j) {
+    box.textContent = ''
+    if (j.fixed) box.appendChild(el('p', 'suggest-note', 'Showing results for “' + j.fixed + '”'))
+    j.items.forEach(function (it) {
+      var a = el('a', 'suggest-item'); a.href = it.href; a.setAttribute('role', 'option')
+      var art = el('span', 'suggest-art')
+      if (it.art) { var img = el('img'); img.src = it.art; img.alt = ''; img.loading = 'lazy'; art.appendChild(img) }
+      a.appendChild(art)
+      var t = el('span', 'suggest-text'); t.appendChild(el('b', '', it.title)); if (it.sub) t.appendChild(el('span', 'muted small', it.sub))
+      a.appendChild(t); box.appendChild(a)
+    })
+    j.people.forEach(function (p) {
+      var a = el('a', 'suggest-item person-row'); a.href = p.href; a.setAttribute('role', 'option')
+      a.appendChild(el('span', 'suggest-art avatar', p.name.split(/\s+/).map(function (w) { return w[0] }).slice(0, 2).join('')))
+      var t = el('span', 'suggest-text'); t.appendChild(el('b', '', p.name)); t.appendChild(el('span', 'muted small', p.count + ' in your library'))
+      a.appendChild(t); box.appendChild(a)
+    })
+    var all = el('a', 'suggest-item suggest-all'); all.href = '/search?q=' + encodeURIComponent(q); all.setAttribute('role', 'option')
+    all.textContent = (j.items.length ? 'All results for “' : 'Search everywhere for “') + q + '”'
+    box.appendChild(all)
+    box.style.setProperty('--suggest-top', Math.round(form.getBoundingClientRect().bottom + 8) + 'px')
+    box.hidden = false; active = -1; input.setAttribute('aria-expanded', 'true')
+  }
+  input.addEventListener('input', function () {
+    clearTimeout(timer)
+    var q = input.value.trim()
+    if (q.length < 2) { close(); return }
+    timer = setTimeout(function () {
+      var mine = ++seq
+      fetch('/api/suggest?q=' + encodeURIComponent(q)).then(function (r) { return r.json() }).then(function (j) {
+        if (mine === seq && input.value.trim() === q) render(q, j)
+      }).catch(function () {})
+    }, 120)
+  })
+  input.addEventListener('keydown', function (e) {
+    if (box.hidden) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); mark(active + 1) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); mark(active - 1) }
+    else if (e.key === 'Escape') close()
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); location.href = links()[active].href }
+  })
+  input.addEventListener('focus', function () { if (box.childNodes.length && input.value.trim().length >= 2) { box.hidden = false } })
+  document.addEventListener('click', function (e) { if (!form.contains(e.target)) close() })
+  // "/" jumps to search from anywhere
+  document.addEventListener('keydown', function (e) {
+    if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); input.focus() }
+  })
+})()
+
+// Search page: the free online results arrive after the page
+document.querySelectorAll('[data-online]').forEach(function (sec) {
+  fetch(sec.getAttribute('data-online')).then(function (r) { return r.text() }).then(function (html) {
+    var doc = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html')
+    var old = sec.querySelector('.loading'); if (old) old.remove()
+    Array.prototype.slice.call(doc.body.firstChild.childNodes).forEach(function (n) { sec.appendChild(document.importNode(n, true)) })
+  }).catch(function () {
+    var old = sec.querySelector('.loading'); if (old) old.textContent = 'Couldn’t reach the online sources.'
+  })
+})
