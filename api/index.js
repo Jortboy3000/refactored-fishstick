@@ -36,6 +36,7 @@ function buildRatings () {
 }
 
 export default function handler (req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') console.log('Form:', req.method, req.url, req.headers['x-matched-path'] || '', req.headers['content-type'] || '')
   buildRatings()
   res.on('finish', () => waitUntil(store.soon()))
   return app(req, res)
