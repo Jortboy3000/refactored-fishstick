@@ -834,12 +834,13 @@ function startTarget (item, files) {
 }
 
 function itemHero (item, inner) {
+  const [top, rest] = Array.isArray(inner) ? inner : [inner, '']
   const cover = coverUrl(item)
   const bg = backdropUrl(item)
   return `<section class="detail" style="--h:${hue(item.title)}">
     ${bg ? `<div class="hero-bg${bg !== cover ? ' wide' : ''}" style="background-image:url('${esc(bg)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="detail-body"><div class="detail-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
-    <div class="detail-info"><h1>${esc(item.title)}</h1>${inner}</div></div></section>`
+    <div class="detail-info"><h1>${esc(item.title)}</h1>${top}</div>${rest ? `<div class="detail-more">${rest}</div>` : ''}</div></section>`
 }
 
 // Subtitles box on an item page
@@ -871,15 +872,21 @@ app.get('/item/:id', async (req, res) => {
     ${saved ? `<form method="post" action="/item/${item.id}/delete">${csrfField}<button class="ghost small danger">${item.origin === 'upload' ? 'Delete upload' : 'Remove from library'}</button></form>` : ''}
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
-  const chips = extra => `<div class="chips"><span class="chip">${esc(typeLabel(item))}</span><span class="chip">${esc(originName(item))}</span>${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.year ? `<span class="chip">${esc(item.year.slice(0, 4))}</span>` : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${imdbChips}${extra}</div>${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
+  // One line of the facts people look for first; the less useful bits go by the file list
+  const chips = extra => {
+    const year = (item.year || '').slice(0, 4) || (rating?.year ? String(rating.year) : '')
+    const runtime = rating?.runtime ? `${rating.runtime >= 60 ? Math.floor(rating.runtime / 60) + 'h ' : ''}${rating.runtime % 60}m` : ''
+    const bits = [year, runtime, ...(rating?.genres || []).slice(0, 3), rating ? '' : typeLabel(item)].filter(Boolean)
+    const small = `${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${extra}`
+    return `<div class="facts">${imdbChips}<span>${bits.map(esc).join(' · ')}</span></div>${small.trim() ? `<div class="chips">${small}</div>` : ''}${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
+  }
   const found = art.get(item.id)
   if (!found) art.request([item.id]) // look it up for next time
   const credits = [found?.director?.length ? `Directed by ${found.director.join(', ')}` : '', found?.cast?.length && item.type !== 'audio' ? `Starring ${found.cast.slice(0, 4).join(', ')}` : ''].filter(Boolean).join(' · ')
   const plot = item.description || found?.description || ''
   const desc = `${credits ? `<p class="meta credits">${esc(credits)}</p>` : ''}${plot ? `<p class="desc">${esc(plot)}</p>` : ''}${!item.description && found?.description && found.source ? `<p class="muted small source-note">Summary from ${esc(found.source)}</p>` : ''}`
   const rating = ratingFor(item)
-  const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb"><b>IMDb</b> ★ ${rating.rating.toFixed(1)} <span>${fmtVotes(rating.votes)}</span></a>` +
-    `${rating.runtime ? `<span class="chip">${rating.runtime >= 60 ? Math.floor(rating.runtime / 60) + 'h ' : ''}${rating.runtime % 60}m</span>` : ''}${rating.genres.map(g => `<span class="chip">${esc(g)}</span>`).join('')}` : ''
+  const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb · ${fmtVotes(rating.votes)} votes"><b>IMDb</b> ★ ${rating.rating.toFixed(1)}</a>` : ''
   const canRate = (item.type === 'video' || item.type === 'auto') && imdb.status().state === 'ready'
   const imdbFix = canRate ? `<details class="imdb-fix"><summary>${rating ? `Matched to “${esc(rating.title)}” (${rating.year || '?'}, ${esc(rating.type)}). Wrong?` : 'No IMDb rating found. Set it?'}</summary>
     <form method="post" action="/item/${item.id}/imdb" class="inline-form">${csrfField}<input name="imdb" placeholder="IMDb link or tt1234567, or “none”" aria-label="IMDb link or ID">
@@ -891,11 +898,11 @@ app.get('/item/:id', async (req, res) => {
     const ready = await Promise.race([p.then(() => true, () => 'err'), new Promise(r => setTimeout(() => r(false), 4000))])
     if (ready === 'err') {
       const msg = await p.catch(e => e.message)
-      return res.send(page(item.title, itemHero(item, `${chips('')}${desc}<p class="error">Couldn’t load this torrent: ${esc(msg)}</p>
-        <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${actions}`)))
+      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="error">Couldn’t load this torrent: ${esc(msg)}</p>
+        <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${desc}${actions}`])))
     }
     if (!ready) {
-      return res.send(page(item.title, itemHero(item, `${chips('')}${desc}<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${actions}`), { refresh: 3 }))
+      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${desc}${actions}`]), { refresh: 3 }))
     }
   }
 
@@ -922,10 +929,10 @@ app.get('/item/:id', async (req, res) => {
   const resumeLabel = item.live ? 'Listen live' : resuming && prog.files[prog.idx].dur ? `Resume · ${fmtTime(prog.files[prog.idx].pos)}` : resuming ? 'Continue' : item.type === 'book' ? 'Read' : 'Play'
   const listBtn = item.live ? '' : `<button type="button" class="btn wl-big${onList(item.id) ? ' on' : ''}" data-wl="${esc(item.id)}" data-snap="${esc(JSON.stringify({ title: item.title, poster: item.poster || '', type: item.type, src: item.src || '', year: item.year || '' }))}" aria-pressed="${onList(item.id)}">${onList(item.id) ? ICON.bookmarked + ' On My List' : ICON.bookmark + ' My List'}</button>`
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
-  res.send(page(item.title, itemHero(item, `${chips(`${rows.length > 1 ? `<span class="chip">${rows.length} files</span>` : ''}${total ? `<span class="chip">${fmtBytes(total)}</span>` : ''}${isTorrent ? stats(loaded.get(item.id)) : ''}`)}
-    ${desc}<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${saveBtn}</div>${imdbFix}`) +
-    `<div class="detail-list"><h2>${label}</h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${subsPanel(item, files, media)}${actions}</div>`))
+  const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
+  res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${saveBtn}</div>${desc}${imdbFix}`]) +
+    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${subsPanel(item, files, media)}${actions}</div>`))
 })
 
 app.get('/item/:id/start', async (req, res) => {
@@ -1150,7 +1157,8 @@ function jobText (j) {
   if (j.state === 'queued') return `Waiting in line (${subs.list().filter(x => x.state === 'queued').findIndex(x => x === j) + 1} of ${subs.list().filter(x => x.state === 'queued').length})`
   if (j.state === 'running') return j.files ? `Making subtitles${of} · ${Math.round(j.pct * 100)}%` : 'Starting…'
   if (j.state === 'done') return j.files ? `Done: ${j.done} of ${j.files} video${j.files === 1 ? '' : 's'} got subtitles` : 'Every video already had subtitles'
-  if (j.state === 'failed') return `Couldn’t make subtitles: ${j.error}`
+  // file paths in errors are just noise here: keep the file name
+  if (j.state === 'failed') return `Couldn’t make subtitles: ${String(j.error || '').replace(/(?:[A-Za-z]:)?[\\/][^:]*[\\/]([^\\/:]+)/g, '$1')}`
   return 'Cancelled'
 }
 

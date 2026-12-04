@@ -305,3 +305,35 @@ details.panel summary { cursor: pointer; padding: 12px 0 4px; }
 .rail-more { scroll-snap-align: start; display: flex; align-items: center; justify-content: center; text-align: center; align-self: stretch; margin-bottom: 44px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); padding: 12px; font-weight: 600; }
 .rail-more:hover { color: var(--text, #fff); border-color: currentColor; }
 .discover-rows > .shelf-note { padding: 8px var(--pad) 24px; }
+
+/* Item page: poster | title + facts, with buttons and summary under the title (desktop) or full width (phone) */
+.detail-body { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "art info" "art more"; column-gap: 36px; align-items: end; }
+.detail-art { grid-area: art; align-self: end; }
+.detail-info { grid-area: info; }
+.detail-more { grid-area: more; min-width: 0; }
+.facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; color: #cfcfd8; font-size: .95rem; }
+.facts .chip.imdb { margin: 0; }
+.detail-more > .btns { margin-top: 18px; }
+.detail-more .desc { margin-top: 16px; cursor: pointer; }
+.detail-more .desc.open { -webkit-line-clamp: unset; display: block; cursor: auto; }
+.detail-more .more-link { background: none; border: 0; padding: 2px 0; color: var(--muted); font: inherit; font-size: .88rem; cursor: pointer; text-decoration: underline; }
+.detail-list h2 .muted { font-weight: 400; margin-left: 8px; }
+@media (max-width: 760px) {
+  .detail { padding-top: 24px; }
+  .detail-body { grid-template-columns: 104px minmax(0, 1fr); grid-template-areas: "art info" "more more"; column-gap: 16px; row-gap: 0; align-items: end; display: grid; }
+  .detail-art { width: 104px; }
+  .detail-info h1 { font-size: 1.45rem; line-height: 1.2; }
+  .facts { font-size: .85rem; margin-top: 6px; }
+  .detail-more > .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .detail-more > .btns .btn.primary { grid-column: 1 / -1; justify-content: center; }
+  .detail-more > .btns > * { justify-content: center; }
+}
+.detail-more { position: relative; } /* above the poster's shadow */
+.detail-more .credits { margin-top: 16px; }
+.detail-more .credits + .desc { margin-top: 6px; }
+@media (max-width: 760px) {
+  .detail { padding-bottom: 8px; }
+  .detail-art { box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .detail-list h2 { margin-top: 8px; }
+}
+@media (max-width: 760px) { .detail-more > .btns > :nth-child(2):last-child { grid-column: 1 / -1; } }

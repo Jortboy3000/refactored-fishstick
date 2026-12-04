@@ -93,3 +93,14 @@ function toast (text) {
   const bar = on?.parentElement
   if (bar && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = Math.max(0, on.offsetLeft - bar.offsetLeft - 24)
 }
+
+// Item page: long summaries show 3 lines; tap to read the rest
+for (const d of document.querySelectorAll('.detail-more .desc')) {
+  if (d.scrollHeight <= d.clientHeight + 2) continue
+  const more = document.createElement('button')
+  more.type = 'button'; more.className = 'more-link'; more.textContent = 'More'
+  d.after(more)
+  const toggle = () => { const open = d.classList.toggle('open'); more.textContent = open ? 'Less' : 'More' }
+  more.addEventListener('click', toggle)
+  d.addEventListener('click', () => { if (!d.classList.contains('open')) toggle() })
+}
