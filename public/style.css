@@ -354,3 +354,16 @@ details.panel summary { cursor: pointer; padding: 12px 0 4px; }
   .hero .kicker { margin-bottom: 4px; }
   .hero::after { background: linear-gradient(to top, var(--bg) 0%, rgba(11,11,15,.55) 60%, rgba(11,11,15,.35)); }
 }
+
+/* Add page tabs */
+.add-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 14px 0 0; border-bottom: 1px solid var(--line); }
+.add-tabs a { flex: none; padding: 10px 14px; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.add-tabs a.on { color: #fff; border-bottom-color: var(--accent, #e50914); }
+.add-pane { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; padding-top: 14px; }
+.add-pane label { display: block; }
+.add-pane details.more { margin: 12px 0; }
+.add-pane details.more > summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
+.add-pane details.more[open] > summary { margin-bottom: 8px; }
+.add-pane .drop input[type=file] { display: block; width: 100%; margin-top: 8px; padding: 22px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg3, #1b1b22); }
+button.wide { width: 100%; margin-top: 8px; }
+@media (min-width: 761px) { button.wide { width: auto; min-width: 160px; } }

@@ -675,48 +675,48 @@ app.get('/', (req, res) => {
 
 // ------------------------------------------------------------------ adding
 app.get('/add', (req, res) => {
+  // One task at a time. On this computer, folders come first; on a phone, uploading does.
+  const TABS = [['upload', 'Upload'], ['folders', 'Folders'], ['torrent', 'Torrent'], ['import', 'From a site']]
+  const tab = TABS.some(([k]) => k === req.query.tab) ? req.query.tab : isLoopback(req.socket.remoteAddress) ? 'folders' : 'upload'
+  const tabs = `<nav class="add-tabs" aria-label="Ways to add">${TABS.map(([k, l]) => `<a href="/add?tab=${k}"${k === tab ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`
+  const typeSel = `<label>Type<select name="type">${typeOptions('auto')}</select></label>`
   const folderRows = folders.map(f => `<li><span>${esc(f)}</span><span class="row-actions">
     <form method="post" action="/folders/rescan" class="inline">${csrfField}<input type="hidden" name="path" value="${esc(f)}"><button class="ghost small">Rescan</button></form>
     <form method="post" action="/folders/remove" class="inline">${csrfField}<input type="hidden" name="path" value="${esc(f)}"><button class="ghost small danger">Remove</button></form></span></li>`).join('')
-  res.send(page('Add', `<div class="narrow-page"><h1>Add to library</h1>
-
-  <section class="panel"><h2>Import from a website or feed</h2>
-  <p class="hint">Paste the address of any web page or RSS/Atom feed. Every magnet link and .torrent link on it is added. Ones you already have are skipped.</p>
-  <form method="post" action="/import">${csrfField}
-    <label>Page or feed URL<input name="url" placeholder="https://…" required></label>
-    <div class="row"><label>Also check linked pages on the same site
-      <select name="follow"><option value="0">No, just this page</option><option value="10">Up to 10 pages</option><option value="50">Up to 50 pages</option><option value="200">Up to 200 pages</option></select></label>
-    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
-    <button>Import</button></form></section>
-
-  <section class="panel"><h2>Your own files</h2>
-  <p class="hint">Add a folder on this computer (music, videos, ebooks). Each subfolder becomes one item, like an album or a series; loose files become their own items. Files play straight from disk and are never changed or deleted.</p>
-  <form method="post" action="/folders/add">${csrfField}
-    <label>Folder path<input name="path" placeholder="${esc(path.join(os.homedir(), 'Music'))}" required></label>
-    <button>Add folder</button></form>
-  ${folderRows ? `<ul class="files">${folderRows}</ul>` : ''}
-  <h3>Or upload files</h3>
-  <form method="post" action="/upload" enctype="multipart/form-data">${csrfField}
-    <label>Files<input type="file" name="files" multiple required></label>
-    <div class="row"><label>Title <small>(optional)</small><input name="title"></label>
-    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
-    <button>Upload</button></form></section>
-
-  <section class="panel"><h2>One torrent</h2>
-  <form method="post" action="/add" enctype="multipart/form-data">${csrfField}
-    <label>Magnet link or .torrent URL<input name="source" placeholder="magnet:?xt=urn:btih:…"></label>
-    <label>…or upload a .torrent file<input type="file" name="torrent" accept=".torrent"></label>
-    <div class="row"><label>Title <small>(optional)</small><input name="title"></label>
-    <label>Type<select name="type">${typeOptions('auto')}</select></label></div>
-    <label>Poster / cover image URL <small>(optional)</small><input name="poster" placeholder="https://…"></label>
-    <label>Description <small>(optional)</small><textarea name="description" rows="3"></textarea></label>
-    <button>Add</button></form></section>
-
-  <section class="panel"><h2>Many torrents at once</h2>
-  <form method="post" action="/bulk">${csrfField}
-    <label>One magnet link or .torrent URL per line<textarea name="lines" rows="6"></textarea></label>
-    <label>Type<select name="type">${typeOptions('auto')}</select></label>
-    <button>Add all</button></form></section></div>`, { nav: 'add' }))
+  const panes = {
+    upload: `<p class="hint">Send videos, music or ebooks from this device. They're stored in Stream's <code>data/uploads</code> folder.</p>
+      <form method="post" action="/upload" enctype="multipart/form-data">${csrfField}
+        <label class="drop">Choose files<input type="file" name="files" multiple required accept="video/*,audio/*,.mkv,.epub,.pdf,.cbz,.cbr,.txt,.m4b"></label>
+        <details class="more"><summary>More options</summary><div class="row"><label>Title <small>(optional)</small><input name="title"></label>${typeSel}</div></details>
+        <button class="primary wide">Upload</button></form>`,
+    folders: `<p class="hint">Add a folder on the computer Stream runs on. Each subfolder becomes one item, like an album or a series; loose files become their own items. Files play straight from disk and are never changed.</p>
+      <form method="post" action="/folders/add">${csrfField}
+        <label>Folder path<input name="path" placeholder="${esc(path.join(os.homedir(), 'Videos'))}" required></label>
+        <button class="primary wide">Add folder</button></form>
+      ${folderRows ? `<h3>Watched folders</h3><ul class="files">${folderRows}</ul><p class="muted small">New files in these folders are picked up when Stream starts, or press Rescan.</p>` : ''}`,
+    torrent: `<form method="post" action="/add" enctype="multipart/form-data">${csrfField}
+        <label>Magnet link or .torrent URL<input name="source" placeholder="magnet:?xt=urn:btih:…"></label>
+        <label>…or a .torrent file<input type="file" name="torrent" accept=".torrent"></label>
+        <details class="more"><summary>More options</summary>
+          <div class="row"><label>Title <small>(optional)</small><input name="title"></label>${typeSel}</div>
+          <label>Poster / cover image URL <small>(optional)</small><input name="poster" placeholder="https://…"></label>
+          <label>Description <small>(optional)</small><textarea name="description" rows="3"></textarea></label></details>
+        <button class="primary wide">Add</button></form>
+      <details class="more"><summary>Add many at once</summary>
+        <form method="post" action="/bulk">${csrfField}
+          <label>One magnet link or .torrent URL per line<textarea name="lines" rows="6"></textarea></label>
+          ${typeSel}<button>Add all</button></form></details>`,
+    import: `<p class="hint">Paste the address of any web page or RSS/Atom feed. Every magnet and .torrent link on it is added; ones you already have are skipped.</p>
+      <form method="post" action="/import">${csrfField}
+        <label>Page or feed URL<input name="url" type="url" placeholder="https://…" required></label>
+        <details class="more"><summary>More options</summary><div class="row"><label>Also check linked pages on the same site
+          <select name="follow"><option value="0">No, just this page</option><option value="10">Up to 10 pages</option><option value="50">Up to 50 pages</option><option value="200">Up to 200 pages</option></select></label>
+          ${typeSel}</div></details>
+        <button class="primary wide">Import</button></form>`
+  }
+  res.send(page('Add', `<div class="narrow-page"><h1>Add to library</h1>${tabs}
+    <section class="panel add-pane">${panes[tab]}</section>
+    <p class="muted small">Looking for free films, music and books? Try <a href="/discover">Discover</a>.</p></div>`, { nav: 'add' }))
 })
 
 const torrentUpload = multer({ dest: TORRENTS, limits: { fileSize: 5 * 1024 * 1024 } })
@@ -728,7 +728,7 @@ app.post('/add', withUpload(torrentUpload.single('torrent')), checkCsrf, (req, r
     source = req.file.path + '.torrent'
     fs.renameSync(req.file.path, source)
   } else if (!validSource(source)) {
-    return res.status(400).send(errorPage('Give a magnet link, a .torrent URL, or upload a .torrent file.'))
+    return res.status(400).send(errorPage('Give a magnet link, a .torrent URL, or upload a .torrent file.', '/add?tab=torrent'))
   }
   const item = addItem({ origin: 'torrent', source, title: req.body.title || magnetName(source), type: req.body.type, poster: req.body.poster, description: req.body.description })
   res.redirect(`/item/${item.id}`)
@@ -747,7 +747,7 @@ app.post('/bulk', checkCsrf, (req, res) => {
 
 app.post('/import', checkCsrf, async (req, res) => {
   const url = (req.body.url || '').trim()
-  if (!/^https?:\/\//i.test(url)) return res.status(400).send(errorPage('The address must start with http:// or https://'))
+  if (!/^https?:\/\//i.test(url)) return res.status(400).send(errorPage('The address must start with http:// or https://', '/add?tab=import'))
   try {
     const follow = Math.min(Math.max(Number(req.body.follow) || 0, 0), 200)
     const r = await importFromUrl(url, { type: req.body.type, follow })
@@ -756,7 +756,7 @@ app.post('/import', checkCsrf, async (req, res) => {
       ${r.found === 0 ? '<p class="hint">No magnet or .torrent links were found. If the site builds its pages with JavaScript, try its RSS feed instead.</p>' : ''}
       <p><a href="/">Go to library</a> · <a href="/add">Import more</a></p></div>`))
   } catch (err) {
-    res.status(400).send(errorPage(`Couldn't read that address: ${err.message}`))
+    res.status(400).send(errorPage(`Couldn't read that address: ${err.message}`, '/add?tab=import'))
   }
 })
 
@@ -764,14 +764,14 @@ app.post('/folders/add', checkCsrf, (req, res) => {
   const dir = path.resolve((req.body.path || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()))
   let ok = false
   try { ok = fs.statSync(dir).isDirectory() } catch {}
-  if (!ok) return res.status(400).send(errorPage(`Can't find a folder at ${dir}`))
+  if (!ok) return res.status(400).send(errorPage(`Can't find a folder at ${dir}`, '/add?tab=folders'))
   if (!folders.includes(dir)) { folders.push(dir); saveFolders() }
   const r = scanFolder(dir)
   res.send(page('Folder added', `<div class="narrow-page"><p>Added ${r.added} item(s) from <code>${esc(dir)}</code>${r.updated ? ` and refreshed ${r.updated}` : ''}.</p><p><a href="/">Go to library</a> · <a href="/add">Back</a></p></div>`))
 })
 
 app.post('/folders/rescan', checkCsrf, (req, res) => {
-  if (!folders.includes(req.body.path)) return res.redirect('/add')
+  if (!folders.includes(req.body.path)) return res.redirect('/add?tab=folders')
   const r = scanFolder(req.body.path)
   res.send(page('Rescanned', `<div class="narrow-page"><p>Added ${r.added} new item(s), refreshed ${r.updated}.</p><p><a href="/">Go to library</a> · <a href="/add">Back</a></p></div>`))
 })
@@ -781,7 +781,7 @@ app.post('/folders/remove', checkCsrf, (req, res) => {
   folders = folders.filter(f => f !== req.body.path)
   catalog = catalog.filter(i => !(i.origin === 'folder' && i.folder === req.body.path))
   saveFolders(); save()
-  res.redirect('/add')
+  res.redirect('/add?tab=folders')
 })
 
 const uploadStore = multer({
@@ -798,7 +798,7 @@ const uploadStore = multer({
 })
 
 app.post('/upload', withUpload(uploadStore.array('files')), checkCsrf, (req, res) => {
-  if (!req.files?.length) return res.status(400).send(errorPage('Choose at least one file.'))
+  if (!req.files?.length) return res.status(400).send(errorPage('Choose at least one file.', '/add?tab=upload'))
   const dir = path.join(UPLOADS, req.uploadId)
   const files = req.files.map(f => f.filename).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   const type = TYPES.includes(req.body.type) ? req.body.type : guessType(req.files.map(f => ({ name: f.filename, length: f.size })))
