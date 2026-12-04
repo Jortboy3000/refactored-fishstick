@@ -63,7 +63,10 @@ function checkPassword (pw) {
 const saveNetwork = () => fs.writeFileSync(NETWORK, JSON.stringify(network))
 imdb.init(DATA, { build: !CLOUD }) // the web version's index comes from its Blob store (api/index.js)
 // Secrets that have to be the same on every copy of the web version (it runs several at once)
-const STABLE = CLOUD ? crypto.createHash('sha256').update('stream-web:' + ENV_PASSWORD).digest() : crypto.randomBytes(32)
+// On the web every copy of Stream must agree on its secret: made from the password, or (with no
+// password) from a secret Vercel already keeps for the project
+const WEB_SECRET = process.env.PASSWORD || process.env.CRON_SECRET || process.env.BLOB_READ_WRITE_TOKEN || ''
+const STABLE = CLOUD ? crypto.createHash('sha256').update('stream-web:' + WEB_SECRET).digest() : crypto.randomBytes(32)
 const sign = v => crypto.createHmac('sha256', STABLE).update(String(v)).digest('hex').slice(0, 32)
 swarm.init(DATA)
 collections.init(DATA)
@@ -760,8 +763,7 @@ function isPrivate (ip = '') {
 }
 app.use((req, res, next) => {
   if (!CLOUD) return isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')
-  // On the web anyone can reach it, so a password is a must
-  if (!ENV_PASSWORD) return res.status(503).type('text/plain').end('Stream needs a password on the web. Set PASSWORD in the Vercel project settings (Environment Variables), then redeploy.')
+  // On the web a password is optional: set PASSWORD in the Vercel project to ask for one
   next()
 })
 
@@ -839,7 +841,7 @@ const loginFails = new Map()
 const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p.length === 2))
 const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest())
 
-app.get('/login', (req, res) => res.send(page('Log in', `<div class="login"><div class="brand big"><b>▶</b> Stream</div>
+app.get('/login', (req, res) => !hasPassword() ? res.redirect('/') : res.send(page('Log in', `<div class="login"><div class="brand big"><b>▶</b> Stream</div>
   <form method="post" action="/login" class="panel"><label>Password<input type="password" name="password" autofocus></label><button class="primary wide">Log in</button></form></div>`, { bare: true, cls: 'center' })))
 const signedLogin = t => { if (!CLOUD || !t) return false; const [tok, sig] = String(t).split('.'); return !!sig && sig === sign('login:' + tok) }
 app.post('/login', (req, res) => {

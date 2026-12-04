@@ -440,7 +440,7 @@ a file.
 
 The same app also runs on Vercel as a website, linked to this GitHub repo: every push to `main` updates it.
 
-- **Log in with the password** set as `PASSWORD` in the Vercel project (Settings → Environment Variables). Without one it refuses to start, because anyone on the internet can reach it.
+- **No password by default:** anyone with the link can open it (search engines are asked not to list it). To ask for one, set `PASSWORD` in the Vercel project (Settings → Environment Variables) and redeploy.
 - **It plays the free online libraries:** Discover, genres, For you, search, My List, people and Kids mode all work. Videos play straight from their source.
 - **IMDb ratings** work too: Vercel builds the ratings index from IMDb's free files once a week (Monday morning, about 30 seconds) and keeps it in the Blob store. The very first time, it builds it on its own a minute after the first visit.
 - **Not on the web:** torrents, your own files, uploads, casting to the TV and the Phone page. Use Stream on your computer for those.

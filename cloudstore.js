@@ -119,5 +119,6 @@ export async function putFile (pathname, body, contentType = 'application/octet-
   if (!b) throw new Error('No Blob store connected')
   await b.put(pathname, body, { access: 'private', allowOverwrite: true, addRandomSuffix: false, contentType, cacheControlMaxAge: 60 })
 }
-// A key only this deployment can make (from its PASSWORD), for its own background jobs
-export const jobKey = name => crypto.createHmac('sha256', crypto.createHash('sha256').update('stream-web:' + (process.env.PASSWORD || '')).digest()).update('job:' + name).digest('hex').slice(0, 32)
+// A key only this deployment can make (from its secrets, as in server.js), for its own background jobs
+const webSecret = () => process.env.PASSWORD || process.env.CRON_SECRET || process.env.BLOB_READ_WRITE_TOKEN || ''
+export const jobKey = name => crypto.createHmac('sha256', crypto.createHash('sha256').update('stream-web:' + webSecret()).digest()).update('job:' + name).digest('hex').slice(0, 32)
