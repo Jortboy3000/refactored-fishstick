@@ -18,6 +18,7 @@ const GAP = 1100 // ms between lookups (MusicBrainz asks for at most one request
 
 let DIR = ''
 let ART = ''
+const CLOUD = !!process.env.VERCEL
 let META_FILE = ''
 let SETTINGS_FILE = ''
 let meta = {} // id -> { poster, backdrop, description, director, cast, source, found, at }
@@ -39,6 +40,12 @@ export function init (dataDir, describer) {
   SETTINGS_FILE = path.join(dataDir, 'artwork-settings.json')
   fs.mkdirSync(ART, { recursive: true })
   try { meta = JSON.parse(fs.readFileSync(META_FILE, 'utf8')) } catch {}
+  // Web version: copies saved under data/art are gone after a restart, so look those up again
+  if (CLOUD) {
+    let n = 0
+    for (const [id, m] of Object.entries(meta)) if (/^\/art\//.test(m?.poster || '') || /^\/art\//.test(m?.backdrop || '')) { delete meta[id]; n++ }
+    if (n) saveMeta()
+  }
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) } } catch {}
   describe = describer
 }
@@ -168,6 +175,9 @@ async function saveImage (url, tries = 3) {
   if (!res.ok || !/^image\/(jpeg|png|webp)/.test(type)) return ''
   const buf = Buffer.from(await res.arrayBuffer())
   if (buf.length < 500 || buf.length > 8e6) return ''
+  // The web version can't keep files (each Vercel instance has its own short-lived disk),
+  // so it links to the image where it is instead of a copy that would vanish
+  if (CLOUD) return url
   const name = sha(url) + (type.includes('png') ? '.png' : type.includes('webp') ? '.webp' : '.jpg')
   fs.writeFileSync(path.join(ART, name), buf)
   return '/art/' + name

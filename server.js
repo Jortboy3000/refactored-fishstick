@@ -26,6 +26,7 @@ import QRCode from 'qrcode'
 import * as localname from './localname.js'
 import * as tailscale from './tailscale.js'
 import { parseEp, epLabel, epCompare, showKey } from './episodes.js'
+import { groupShows, showEpisodes, showKey as showNameKey } from './shows.js'
 import * as finder from './search.js'
 import * as transcode from './transcode.js'
 import * as cast from './cast.js'
@@ -700,7 +701,7 @@ function card (i, { pct, sub, square, href, drop, nope } = {}) {
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
   const saved = onList(i.id)
-  const wl = i.live ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
+  const wl = i.live || String(href || '').startsWith('/show/') ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
   const dropBtn = drop ? `<button type="button" class="drop-btn" data-drop="${esc(i.id)}" aria-label="Remove ${esc(i.title)} from Continue" title="Remove from Continue">×</button>`
     : nope ? `<button type="button" class="drop-btn" data-nope="${esc(i.id)}" aria-label="Not for me: ${esc(i.title)}" title="Not for me">×</button>` : ''
   return `<div class="card-box">${wl}${dropBtn}<a class="card${square ? ' square' : ''}" href="${href || `/item/${i.id}`}">
@@ -2571,10 +2572,13 @@ async function fetchSource (src, q, key, ttl) {
 }
 
 const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0], ...(r.adult ? { adult: true } : {}) })
-const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square })
+const showLink = r => `/show/${r.src}/${encodeURIComponent(r.show.name)}`
+const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square, href: r.show ? showLink(r) : undefined })
+// A show's episodes are often separate uploads: fold them into one card that opens the show
+const folded = (s, results) => s.type === 'video' ? groupShows(results) : results
 const rateable = s => s.type === 'video' && !NO_IMDB.has(s.key)
 const FILM_SOURCES = () => VISIBLE.filter(rateable)
-const discoverRank = (s, results, query) => rankItems(results, query, rateable(s) || s.key === 'best'
+const discoverRank = (s, results, query) => rankItems(folded(s, results), query, rateable(s) || s.key === 'best'
   ? { sorts: s.key === 'best' ? VIDEO_SORTS_DISC.filter(k => k !== 'source') : VIDEO_SORTS_DISC, defaultSort: 'best', toItem: asItem, dedupe: true, ratedOnly: s.key === 'best' }
   : { sorts: OTHER_SORTS_DISC, defaultSort: 'source', toItem: asItem, rated: false })
 // "Top rated": rated films from every film source, merged
@@ -2589,7 +2593,7 @@ async function kidsDiscover (req, res) {
   const q = String(req.query.q || '').trim().slice(0, 200)
   const [fam, ani, ...films] = await Promise.all([GENRE.Family, GENRE.Animation].map(g => searchSource(genreSource(g), q))
     .concat(q ? FILM_SOURCES().map(s => searchSource(s, q)) : []))
-  const ranked = list => rankItems(list, {}, { sorts: ['best'], defaultSort: 'best', toItem: asItem, dedupe: true }).list
+  const ranked = list => rankItems(groupShows(list), {}, { sorts: ['best'], defaultSort: 'best', toItem: asItem, dedupe: true }).list
   const shelves = [
     ['Family films', ranked(kidsTag(fam.results)), genreLink(GENRE.Family)],
     ['Cartoons', ranked(ani.results || []), genreLink(GENRE.Animation)],
@@ -2652,6 +2656,48 @@ app.get('/discover', async (req, res) => {
       <div class="rail">${docList.slice(0, 16).map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
   res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${docRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}</div>`, { nav: 'discover' }))
 })
+
+// One show from an online source: its episodes (separate uploads there), by season when the titles say
+app.get('/show/:src/:name', async (req, res) => {
+  const src = SOURCE[req.params.src]
+  const name = String(req.params.name || '').slice(0, 200)
+  if (!src || src.type !== 'video' || !name) return res.redirect('/discover')
+  const r = await searchSource(src, name)
+  const eps = showEpisodes(r.results, name).filter(e => allowed(asItem(e.r), e.r))
+  if (!eps.length) return res.status(404).send(page(name, `<div class="empty-hero small"><h1>${esc(name)}</h1><p class="muted">${r.error ? `${esc(src.name)} isn’t answering right now. Try again in a minute.` : 'No episodes found.'}</p><a class="btn" href="/discover?q=${encodeURIComponent(name)}">Search for it</a></div>`, { nav: 'discover' }))
+  const lead = eps.find(e => e.r.poster) || eps[0]
+  const show = { ...asItem({ ...lead.r, rid: 'show:' + name }), title: name }
+  const seasonOf = e => e.season ?? 'x'
+  const seasons = [...new Set(eps.map(e => e.season).filter(v => v != null))].sort((a, b) => a - b)
+  // Tabs only when a season has several episodes (not when each upload is a whole season)
+  const big = seasons.some(n => eps.filter(e => e.season === n).length > 1)
+  const groups = big && (seasons.length > 1 || eps.some(e => e.season == null)) ? [...seasons, ...(eps.some(e => e.season == null) ? ['x'] : [])] : []
+  const season = groups.find(g => String(g) === String(req.query.season)) ?? groups[0]
+  const shownEps = groups.length ? eps.filter(e => seasonOf(e) === season) : eps
+  const k = showNameKey(name)
+  // "Bonanza - The Trail Gang" -> "The Trail Gang"
+  const epName = t => {
+    const rest = String(t).replace(/^\s*["“'']+/, '')
+    const words = rest.split(/\s+/)
+    for (let n = words.length; n > 0; n--) {
+      if (showNameKey(words.slice(0, n).join(' ')) === k) return words.slice(n).join(' ').replace(/^[\s\-–—:,#.]+/, '').replace(/^\d{1,4}\s*[:.\-–—]\s+/, '').replace(/^["”'']+\s*/, '').trim() || t
+    }
+    return t
+  }
+  const tabs = groups.length ? `<nav class="season-tabs" aria-label="Seasons">${groups.map(g => `<a href="${esc(showLink({ src: src.key, show: { name } }))}?season=${g}#eps"${g === season ? ' class="on" aria-current="true"' : ''}>${g === 'x' ? 'More' : `Season ${g}`} <span class="count">${eps.filter(e => seasonOf(e) === g).length}</span></a>`).join('')}</nav>` : ''
+  const numbered = shownEps.some(e => e.episode != null || e.season != null)
+  const list = shownEps.map((e, n) => {
+    const id = remoteId(e.r.src, e.r.rid)
+    const pct = progressPct({ id })
+    return `<li><a href="/item/${id}"><span class="num">${pct >= 0.95 ? '✓' : e.episode ?? (numbered ? (e.season != null ? 'S' + e.season : '·') : n + 1)}</span>
+      <span class="ep"><span class="ep-title">${esc(epName(e.r.title))}</span>${e.r.sub ? `<span class="muted small">${esc(e.r.sub)}</span>` : ''}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span></a></li>`
+  }).join('')
+  const first = shownEps[0]
+  res.send(page(name, itemHero(show, [`<div class="chips"><span class="chip">${esc(src.name)}</span><span class="chip">${eps.length} episode${eps.length === 1 ? '' : 's'}</span></div>`,
+    `<div class="btns"><a class="btn primary" href="/item/${remoteId(first.r.src, first.r.rid)}">${ICON.play} Play ${groups.length && season !== 'x' ? `season ${season}` : 'first episode'}</a></div>
+    <p class="muted small">Each episode is its own upload on ${esc(src.name)}, so some may be missing or in a different quality.</p>`]) +
+    `<div class="detail-list" id="eps"><h2>Episodes</h2>${tabs}<ol class="eps">${list}</ol></div>`, { nav: 'discover' }))
+})
 // ------------------------------------------------------------------ genres
 // IMDb genres, from Documentaries to Adult, across your library and the free online sources.
 // Adult titles only show for people who switched on "Show adult titles" in their profile.
@@ -2690,7 +2736,7 @@ app.get('/genres/:key', async (req, res) => {
   const r = await searchSource(genreSource(g), q)
   // Online results the Archive tags with this genre; when IMDb knows the title, it has to agree
   const fits = (kidsMode() && g.key === 'Family' ? kidsTag(r.results) : r.results).filter(x => { const rt = ratingFor(asItem(x)); return g.adult || !rt || rt.genres.includes(g.key) })
-  const rk = rankItems(fits, req.query, { sorts: VIDEO_SORTS_DISC.filter(k => k !== 'source'), defaultSort: 'best', toItem: asItem, dedupe: true })
+  const rk = rankItems(groupShows(fits), req.query, { sorts: VIDEO_SORTS_DISC.filter(k => k !== 'source'), defaultSort: 'best', toItem: asItem, dedupe: true })
   const hidden = Object.fromEntries([['q', q]].filter(([, v]) => v))
   const mineRow = mine.length ? `<section class="shelf flush"><div class="shelf-head"><h2>In your library</h2>${mine.length > 12 ? `<a href="/?type=video&genre=${encodeURIComponent(g.key)}">See all ${mine.length}</a>` : ''}</div>
     <div class="rail">${mine.slice(0, 30).map(i => card(i, { pct: progressPct(i) })).join('')}</div></section>` : ''

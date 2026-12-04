@@ -1,0 +1,96 @@
+// Online sources often have every episode of a show as its own upload ("Bonanza - The Trail Gang",
+// "Bonanza - Bitter Water", "The Dick Van Dyke Show #31: Never Name a Duck"). This puts those
+// together as one show, so Discover shows one card for Bonanza instead of twenty.
+import { parseEp } from './episodes.js'
+
+// The show's name in an episode's title. Only clear episode-style titles count: a dash between
+// show and episode, a number sign, S01E02, Season 2, or the show's name in quotes.
+const SHOW_PATTERNS = [
+  /^''\s*(.+?)\s*''/, /^"\s*(.+?)\s*"/, /^“\s*(.+?)\s*”/,
+  /^(.+?)\s*#\s?\d{1,4}\b/,
+  /^(.+?)[\s._-]+s\d{1,2}[\s._-]?e\d{1,3}\b/i,
+  /^(.+?)[\s._-]+\d{1,2}x\d{2,3}\b/,
+  /^(.+?)\s*[-–—:,]?\s*\b(?:season|series)\s*\d/i,
+  /^(.+?)\s+[-–—]\s+\S/
+]
+// Words before a dash that aren't a show
+const NOT_A_SHOW = /^(episode|part|chapter|trailer|promo|interview|news|the|a|an|video|film|movie|clip|tv|music|live|bonus|extra|extras|special|ep|vol|volume|disc|\d+)$/i
+
+const key = s => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the /, '')
+
+export function showName (title) {
+  const t = String(title || '').trim()
+  for (const re of SHOW_PATTERNS) {
+    const m = re.exec(t)
+    if (!m) continue
+    const name = m[1].split(/\s+[-–—]\s+/)[0].replace(/[\s\-–—:,._]+$/, '').trim() // "Show - Episode Ep 2x08" -> "Show"
+    const k = key(name)
+    if (k.length >= 3 && !NOT_A_SHOW.test(k) && name.length < 80) return name
+  }
+  return ''
+}
+export const showKey = name => key(name)
+
+// Results -> the same list with each show's episodes folded into one result:
+//   { ...first episode, rid: 'show:<name>', title: name, show: { name, count }, sub: '12 episodes' }
+// A show needs at least two episodes in the results. A result titled just as the show ("The Dick
+// Van Dyke Show", "The Dick Van Dyke Show (Complete Series)") joins it too.
+export function groupShows (results, min = 2) {
+  const byKey = new Map()
+  for (const r of results) {
+    if (r.type !== 'video' || r.live) continue
+    const name = showName(r.title)
+    if (!name) continue
+    const k = key(name)
+    if (!byKey.has(k)) byKey.set(k, { name, members: [] })
+    byKey.get(k).members.push(r)
+  }
+  const shows = new Map([...byKey].filter(([, g]) => g.members.length >= min))
+  if (!shows.size) return results
+  const taken = new Map() // result -> show key
+  for (const [k, g] of shows) for (const r of g.members) taken.set(r, k)
+  for (const r of results) {
+    if (taken.has(r) || r.type !== 'video') continue
+    const t = key(String(r.title).replace(/\(.*?\)|\[.*?\]/g, ' '))
+    for (const k of shows.keys()) if (k.includes(' ') && (t === k || t.startsWith(k + ' '))) { shows.get(k).members.push(r); taken.set(r, k); break }
+  }
+  const out = []
+  const placed = new Set()
+  for (const r of results) {
+    const k = taken.get(r)
+    if (!k) { out.push(r); continue }
+    if (placed.has(k)) continue
+    placed.add(k)
+    const g = shows.get(k)
+    const lead = g.members.find(m => m.poster) || g.members[0]
+    out.push({
+      ...lead, rid: 'show:' + g.name, title: g.name, adult: g.members.some(m => m.adult) || undefined,
+      sub: `${g.members.length} episodes`, show: { name: g.name, count: g.members.length }
+    })
+  }
+  return out
+}
+
+// The episodes of one show among results, in order: by season and episode when the titles say,
+// otherwise as the source listed them. Each gets { season, episode } when known.
+export function showEpisodes (results, name) {
+  const k = key(name)
+  const grouped = groupShows(results, 1)
+  const me = grouped.find(r => r.show && key(r.show.name) === k)
+  if (!me) return []
+  const members = results.filter(r => {
+    if (r.type !== 'video') return false
+    const n = showName(r.title)
+    if (n && key(n) === k) return true
+    const t = key(String(r.title).replace(/\(.*?\)|\[.*?\]/g, ' '))
+    return k.includes(' ') && (t === k || t.startsWith(k + ' '))
+  })
+  const withEp = members.map((r, i) => {
+    const t = String(r.title)
+    const e = parseEp(t.replace(/\s+/g, '.')) || (/\b(?:season|series)\s*(\d{1,2})\b/i.exec(t) ? { season: Number(/\b(?:season|series)\s*(\d{1,2})\b/i.exec(t)[1]), episode: null } : null) ||
+      (/#\s?(\d{1,4})\b/.exec(t) ? { season: null, episode: Number(/#\s?(\d{1,4})\b/.exec(t)[1]) } : null)
+    return { r, i, season: e?.season ?? null, episode: e?.episode ?? null }
+  })
+  return withEp.sort((a, b) => (a.season ?? 999) - (b.season ?? 999) || (a.episode ?? 1e6) - (b.episode ?? 1e6) || a.i - b.i)
+}

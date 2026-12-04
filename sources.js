@@ -36,13 +36,20 @@ function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc', po
   return {
     key, name, blurb, type,
     async search (q) {
-      const query = q ? `(${q}) AND ${filter}` : filter
-      const url = `${IA}/advancedsearch.php?q=${encodeURIComponent(query + ' AND NOT mediatype:collection')}` +
-        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=subject&rows=' + (q ? Math.max(LIMIT, pool / 2) : pool) + '&output=json' +
-        (q && !alwaysSort ? '' : `&sort[]=${encodeURIComponent(sort)}`)
-      const d = await getJson(url)
+      const ask = (query, rows, sorted) => getJson(`${IA}/advancedsearch.php?q=${encodeURIComponent(query + ' AND NOT mediatype:collection')}` +
+        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=subject&rows=' + rows + '&output=json' +
+        (sorted ? `&sort[]=${encodeURIComponent(sort)}` : '')).then(d => d.response.docs)
+      // A search looks at titles first (the Archive's own ranking lets descriptions swamp them:
+      // "bonanza" found council meetings before Bonanza), then everything else
+      const words = q.replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').trim()
+      const [titled, rest] = await Promise.all([
+        q && words ? ask(`title:(${words}) AND ${filter}`, Math.max(LIMIT, pool / 2), true).catch(() => []) : [],
+        ask(q ? `(${q}) AND ${filter}` : filter, q ? Math.max(LIMIT, pool / 2) : pool, !q || alwaysSort)
+      ])
+      const seen = new Set()
+      const docs = [...titled, ...rest].filter(x => !seen.has(x.identifier) && seen.add(x.identifier))
       // Skip re-uploads of commercial releases (they get taken down and aren't what these shelves are for)
-      return d.response.docs.filter(x => !RIP_RE.test(`${first(x.title)} ${x.identifier}`)).map(x => ({
+      return docs.filter(x => !RIP_RE.test(`${first(x.title)} ${x.identifier}`)).map(x => ({
         src: key, rid: x.identifier, title: strip(first(x.title)) || x.identifier, type,
         poster: iaCover(x.identifier), sub: [x.year, strip(first(x.creator))].filter(Boolean).join(' · '),
         // uploads nobody checks: "sex" in the name or tags is enough to keep it to people who chose adult titles
