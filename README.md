@@ -50,6 +50,19 @@ Only devices on your home network can connect, never the internet. There's no pa
 add one on the Phone page; you can also switch phone access off there.
 Running two copies? Start the second with `NAME=stream2` to get `stream2.local`.
 
+### Away from home (Tailscale)
+
+To watch on mobile data or someone else's Wi-Fi, use **Tailscale**, a free app that privately links
+your own devices. You don't need to change anything on your router.
+
+1. On the PC: install it from tailscale.com/download (or `winget install Tailscale.Tailscale`) and sign in.
+2. On the phone: install **Tailscale** from the App Store / Play Store and sign in with the **same account**.
+3. Click **Phone** in Stream on the PC. The away-from-home address (like `my-pc.tail1234.ts.net:8090`)
+   and its QR code appear there. On the phone, keep Tailscale switched on and open that address.
+
+Only devices signed in to your Tailscale account can reach it. Streaming video over mobile data uses
+your data plan.
+
 (`HOST=127.0.0.1` or `HOST=0.0.0.0` and `PASSWORD=...` when starting still work and override the Phone page.)
 
 ## Discover: free online libraries

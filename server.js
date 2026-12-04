@@ -17,6 +17,7 @@ import * as subs from './subtitles.js'
 import * as art from './artwork.js'
 import QRCode from 'qrcode'
 import * as localname from './localname.js'
+import * as tailscale from './tailscale.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -528,7 +529,7 @@ const isLoopback = (ip = '') => /^(::ffff:)?127\./.test(ip) || ip === '::1'
 function isPrivate (ip = '') {
   ip = ip.replace(/^::ffff:/, '')
   return ip === '::1' || /^127\./.test(ip) || /^10\./.test(ip) || /^192\.168\./.test(ip) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^169\.254\./.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^169\.254\./.test(ip) || tailscale.isTailscaleIp(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)
 }
 app.use((req, res, next) => (isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')))
 
@@ -1460,6 +1461,23 @@ app.get('/phone', async (req, res) => {
   const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: hasPassword() ? 'Password saved. Other devices need to log in again.' : 'Password removed.' }[req.query.done] || ''
   const codes = await Promise.all(urls.map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
   const fixed = !!ENV_HOST
+  const ts = lanOn() ? await tailscale.info() : null
+  const tsUrls = ts?.running ? [...new Set([ts.name, ...ts.ips].filter(Boolean))].map(h => `http://${h}:${PORT}`) : []
+  const tsCodes = await Promise.all(tsUrls.slice(0, 1).map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
+  const away = !lanOn() ? '' : `<h2 id="tailscale">Away from home</h2>
+    ${ts.running
+      ? `<p>Tailscale is on. On your phone, open the Tailscale app (signed in with the same account), then go to:</p>
+         <div class="qr-list">${tsCodes.join('')}</div>
+         ${tsUrls.length > 1 ? `<p class="muted small">Also works: ${tsUrls.slice(1).map(u => `<a href="${esc(u)}">${esc(u.replace('http://', ''))}</a>`).join(' · ')}</p>` : ''}
+         <p class="muted small">Works on mobile data or any Wi-Fi. Only your own Tailscale devices can reach it. Video uses your phone's data, so watch the data plan.</p>`
+      : ts.installed
+        ? '<p>Tailscale is installed but not connected. Open Tailscale on this computer and sign in (or switch it on), then reload this page.</p>'
+        : `<p>Watch on mobile data or anywhere else with <b>Tailscale</b>, a free app that privately links your own devices. Nothing to change on your router.</p>
+           <ol class="help">
+             <li>On this computer, install Tailscale from <b>tailscale.com/download</b> (Windows: or run <code>winget install Tailscale.Tailscale</code>) and sign in.</li>
+             <li>On your phone, install <b>Tailscale</b> from the App Store or Play Store and sign in with the <b>same account</b>.</li>
+             <li>Reload this page. Your away-from-home address and QR code show up here.</li>
+           </ol>`}`
   res.send(page('Phone', `<div class="narrow-page"><h1>Use it on your phone</h1>
     ${msg ? `<p class="note">${esc(msg)}</p>` : ''}
     ${lanOn()
@@ -1492,6 +1510,7 @@ app.get('/phone', async (req, res) => {
       <li><b>Windows:</b> your Wi-Fi must be a <b>Private</b> network: Settings → Network &amp; internet → Wi-Fi → your network → Private network.</li>
       <li><b>Mac:</b> if it asks whether node may accept incoming connections, choose Allow.</li>
       <li>Some routers keep devices apart (“guest network” or “AP/client isolation”). Use the main Wi-Fi.</li></ul>` : ''}
+    ${away}
   </div>`, { nav: 'phone' }))
 })
 const onlyHere = (req, res, next) => (isLoopback(req.socket.remoteAddress) ? next() : res.status(403).send(errorPage('Change this on the computer Stream runs on.', '/phone')))
@@ -1541,7 +1560,7 @@ function lanUrls () {
   const out = []
   for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
     if (/vethernet|wsl|docker|virtualbox|vmware|hyper-v|loopback|tailscale|zerotier/i.test(name)) continue
-    for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal && isPrivate(a.address) && !a.address.startsWith('169.254.')) out.push(`http://${a.address}:${PORT}`)
+    for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal && isPrivate(a.address) && !tailscale.isTailscaleIp(a.address) && !a.address.startsWith('169.254.')) out.push(`http://${a.address}:${PORT}`)
   }
   return out.sort((a, b) => (b.includes('//192.168.') - a.includes('//192.168.')))
 }
@@ -1556,6 +1575,7 @@ function listen () {
         localname.start(process.env.NAME || 'stream')
         console.log(`  On your phone (same Wi-Fi): http://${localname.hostName()}:${PORT}`)
         for (const u of lanUrls()) console.log(`  or: ${u}`)
+        tailscale.info().then(t => { if (t.running) console.log(`  Away from home (Tailscale): http://${t.name || t.ips[0]}:${PORT}`) })
       } else {
         localname.stop()
         console.log('  To use it on your phone, open the Phone page.')
