@@ -102,6 +102,35 @@ const meProfile = () => profileById(who.getStore()) || profiles[0]
 // Adult titles: only for people who switched them on. Marked by IMDb, by the source, by hand, or by name.
 const adultOk = () => meProfile()?.adult === true
 const isAdult = (i, x) => i.adult === true || x?.adult === true || (i.adult !== false && !!(ratingFor(i)?.adult || ADULT_WORDS.test(i.title || '')))
+// Kids mode: a person who only sees things for children. From IMDb: Family, or animated films and
+// shorts (an animated series needs Family too), never Horror, Thriller, Crime, War or adult. IMDb
+// doesn't know it: only if it came from the free family films, or a grown-up marked it OK for kids.
+const kidsMode = () => meProfile()?.kids === true
+const NOT_FOR_KIDS = new Set(['Horror', 'Thriller', 'Crime', 'War', 'Adult', 'Film-Noir'])
+const KID_FILMS = new Set(['Movie', 'TV movie', 'Short', 'Video'])
+const KID_WORDS = /\b(horror|zombies?|massacre|slasher|gore|gory|murders?|killers?|killing|satan\w*|demons?|exorcis\w*|nazis?|drugs?|sex\w*|nude\w*|xxx|bloody|bloodbath|ytp|poop)\b/i
+const KIDS_SEEN = path.join(DATA, 'kids-seen.json') // online family films a child has been shown, so they open later too
+const kidsSeen = new Set(readJson(KIDS_SEEN, []))
+const KIDS_MARKS = path.join(DATA, 'kids-marks.json') // item id -> true (OK for kids) / false (not for kids), set by a grown-up
+const kidsMarks = readJson(KIDS_MARKS, {})
+const saveKidsMarks = () => fs.writeFileSync(KIDS_MARKS, JSON.stringify(kidsMarks))
+let kidsSeenTimer
+function forKids (i, x) {
+  if (kidsMarks[i.id] != null) return kidsMarks[i.id]
+  if (isAdult(i, x) || KID_WORDS.test(i.title || '')) return false
+  const r = ratingFor(i)
+  if (r) return !r.genres.some(g => NOT_FOR_KIDS.has(g)) && (r.genres.includes('Family') || (r.genres.includes('Animation') && KID_FILMS.has(r.type)))
+  if (kidsSeen.has(i.id)) return true
+  if (x?.kids && i.id) {
+    kidsSeen.add(i.id)
+    clearTimeout(kidsSeenTimer)
+    kidsSeenTimer = setTimeout(() => fs.writeFileSync(KIDS_SEEN, JSON.stringify([...kidsSeen].slice(-20000))), 2000)
+    return true
+  }
+  return false
+}
+// What the person using Stream right now may see
+const allowed = (i, x) => kidsMode() ? forKids(i, x) : (adultOk() || !isAdult(i, x))
 const me = () => storeOf(meProfile().id)
 const allStores = () => profiles.map(p => storeOf(p.id))
 const P = () => me().progress
@@ -155,6 +184,10 @@ async function getItem (id) {
 async function loadItem (req, res, html = true) {
   try {
     const item = await getItem(req.params.id)
+    if (item && kidsMode() && !forKids(item) && !req.cast && !internal(req) && !grownUp(req)) {
+      html ? res.status(403).send(askGrownUp(req, `${item.title} isn’t for kids`, `/item/${item.id}`)) : res.sendStatus(403)
+      return null
+    }
     if (item) return item
     html ? res.status(404).send(errorPage('That item isn’t available.', '/')) : res.sendStatus(404)
   } catch (err) {
@@ -225,8 +258,7 @@ const started = id => allStores().some(st => st.progress[id])
 // The library as shown: slower duplicate versions left out (unless someone has started one)
 function shown () {
   const groups = versionGroups()
-  const adult = adultOk()
-  return catalog.filter(i => (i.origin !== 'torrent' || started(i.id) || bestOf(i, groups) === i) && (adult || !isAdult(i)))
+  return catalog.filter(i => (i.origin !== 'torrent' || started(i.id) || bestOf(i, groups) === i) && allowed(i))
 }
 // Go to the faster version instead, when it's clearly faster and this one isn't started
 function fasterVersion (item, req) {
@@ -595,7 +627,7 @@ const SORTS = {
 // Rank and filter a list. Options come from the query string; `rated` says whether IMDb filters apply.
 function rankItems (raw, query, { sorts, defaultSort, toItem = x => x, rated = true, dedupe = false, library = false, ratedOnly = false }) {
   let list = raw.map((x, n) => { const i = toItem(x); const r = rated ? ratingFor(i) : null; return { x, i, r, s: score(r), y: yearOf(i, r), n } })
-  if (!adultOk()) list = list.filter(e => !isAdult(e.i, e.x))
+  list = list.filter(e => allowed(e.i, e.x))
   const anyRated = list.some(e => e.r)
   const genres = [...new Set(list.flatMap(e => e.r?.genres || []))].sort()
   const decades = [...new Set(list.map(e => e.y && Math.floor(e.y / 10) * 10).filter(Boolean))].sort((a, b) => b - a)
@@ -676,8 +708,8 @@ const page = (title, body, { refresh, scripts = [], bare = false, nav = '', cls 
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Stream">
 <title>${esc(title)} · Stream</title>${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}
-<link rel="stylesheet" href="/static/style.css"></head><body class="${cls}">
-${bare ? '' : `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream</a>
+<link rel="stylesheet" href="/static/style.css"></head><body class="${cls}${kidsMode() ? ' kids' : ''}">
+${bare ? '' : kidsMode() ? kidsTopbar(nav) : `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream</a>
 <nav class="links">${[['', 'Home'], ['video', 'Movies & TV'], ['audio', 'Music'], ['book', 'Books']].map(([t, l]) =>
     `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/list"${nav === 'list' ? ' class="on"' : ''}>My List</a><a href="/collections"${nav === 'collections' ? ' class="on"' : ''}>Collections</a><a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
 <form class="find" action="/search" method="get" role="search">${ICON.search}<input name="q" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"><div id="suggest" class="suggest" role="listbox" hidden></div></form>
@@ -687,6 +719,13 @@ ${bare ? '' : `<header class="topbar"><button type="button" class="app-back" ari
 ${(p => `<a class="who-btn" href="/profiles" title="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}" aria-label="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}">${avatar(p)}</a>`)(meProfile())}
 </header>`}
 <main>${body}</main><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
+
+// A child's bar: just their things, search, and their face (switching person asks a grown-up)
+const kidsTopbar = nav => `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream <span class="kids-tag">Kids</span></a>
+<nav class="links">${[['home', '/', 'Home'], ['list', '/list', 'My List'], ['discover', '/discover', 'Find more']].map(([k, h, l]) => `<a href="${h}"${nav === k ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>
+<form class="find" action="/search" method="get" role="search">${ICON.search}<input name="q" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"><div id="suggest" class="suggest" role="listbox" hidden></div></form>
+${(p => `<a class="who-btn" href="/profiles" title="${esc(p.name)}" aria-label="Watching as ${esc(p.name)}">${avatar(p)}</a>`)(meProfile())}
+</header>`
 
 const csrf = crypto.randomBytes(16).toString('hex') // one token per server run; blocks cross-site form posts
 const csrfField = `<input type="hidden" name="csrf" value="${csrf}">`
@@ -830,6 +869,74 @@ app.use((req, res, next) => {
   res.redirect(`/profiles?next=${encodeURIComponent(req.originalUrl)}`)
 })
 const safeNext = n => (typeof n === 'string' && /^\/(?![\/\\])/.test(n) && !/^\/profiles\b/.test(n) ? n : '/')
+
+// ------------------------------------------------------------------ kids mode
+// A child's profile can watch, save to My List and carry on where they were. Everything else
+// (adding or removing things, settings, switching person) asks for a grown-up first: a sum most
+// small children can't do. Not a lock, just a speed bump. A right answer counts for 15 minutes.
+const grownUps = new Map() // token -> until
+const GU_SECRET = crypto.randomBytes(16)
+const grownUp = req => { const t = cookie(req).gu; const u = t && grownUps.get(t); return !!u && u > Date.now() }
+const sumSig = (a, b, t) => crypto.createHmac('sha256', GU_SECRET).update(`${a}x${b}@${t}`).digest('hex').slice(0, 16)
+function askGrownUp (req, why, next = req.originalUrl) {
+  const a = 6 + crypto.randomInt(14); const b = 3 + crypto.randomInt(7); const t = Date.now()
+  return page('Ask a grown-up', `<div class="grownup"><div class="grownup-face" aria-hidden="true">🙋</div>
+    <h1>Ask a grown-up</h1><p class="muted">${esc(why)}. A grown-up can answer this to carry on.</p>
+    <form method="post" action="/grownup" class="panel grownup-form">${csrfField}<input type="hidden" name="next" value="${esc(next.startsWith('/') && !next.startsWith('//') ? next : '/')}">
+      <input type="hidden" name="q" value="${a}.${b}.${t}.${sumSig(a, b, t)}">
+      <label>What is ${a} × ${b}?<input name="answer" inputmode="numeric" autocomplete="off" autofocus required></label>
+      <button class="primary wide">Carry on</button></form>
+    <p><a class="btn ghost" href="/">Back to ${esc(meProfile().name)}’s Home</a></p></div>`, { cls: 'kids-gate' })
+}
+const gateTries = new Map()
+app.post('/grownup', checkCsrf, (req, res) => {
+  const ip = req.socket.remoteAddress
+  const tries = (gateTries.get(ip) || []).filter(t => Date.now() - t < 60_000)
+  const [a, b, t, sig] = String(req.body.q || '').split('.')
+  const next = String(req.body.next || '/')
+  const ok = tries.length < 5 && sig && sumSig(a, b, t) === sig && Date.now() - Number(t) < 10 * 60_000 && Number(req.body.answer) === Number(a) * Number(b)
+  if (!ok) { gateTries.set(ip, [...tries, Date.now()]); return res.status(403).send(askGrownUp(req, tries.length >= 4 ? 'Too many tries. Wait a minute' : 'That’s not right', next)) }
+  const tok = crypto.randomBytes(16).toString('hex')
+  grownUps.set(tok, Date.now() + 15 * 60_000)
+  for (const [k, u] of grownUps) if (u < Date.now()) grownUps.delete(k)
+  res.append('Set-Cookie', `gu=${tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age=900`)
+  res.redirect(/^\/(?![\/\\])/.test(next) ? next : '/')
+})
+// Daily limit (any person can have one, it's on the person form): time watched today, from stats.
+// A grown-up can add half an hour at a time.
+const extraTime = new Map() // profile id -> { day, secs }
+const todaySecs = pid => Object.values(watchLog.load(pid).days[watchLog.dayKey()] || {}).reduce((a, b) => a + b, 0)
+const allowance = p => { const e = extraTime.get(p.id); return p.limit * 60 + (e?.day === watchLog.dayKey() ? e.secs : 0) }
+const timeUp = (p = meProfile()) => !!p.limit && todaySecs(p.id) >= allowance(p)
+const timeUpPage = req => page('That’s all for today', `<div class="grownup timeup-page"><div class="grownup-face" aria-hidden="true">🌙</div>
+  <h1>That’s all for today</h1><p class="muted">${esc(meProfile().name)} has watched ${fmtDur(todaySecs(meProfile().id))} today. See you tomorrow!</p>
+  <div class="btns" style="justify-content:center"><a class="btn primary" href="/">Home</a><a class="btn ghost" href="/kids/more?next=${encodeURIComponent(req.originalUrl)}">A grown-up can allow 30 more minutes</a></div></div>`, { cls: 'kids-gate' })
+// What a child can do on their own
+const KIDS_GET_BLOCK = /^\/(add|status|tidy|phone|profiles|kids\/more)\b/
+const KIDS_POST_OK = /^\/(api\/(progress|continue|watchlist|foryou\/nope|cast\/|intro)|item\/[^/]+\/continue$|grownup$|logout$)/
+app.use((req, res, next) => {
+  if (!kidsMode() || grownUp(req) || req.cast || internal(req)) return next()
+  if (req.method === 'GET' && !KIDS_GET_BLOCK.test(req.path)) return next()
+  if (req.method === 'POST' && KIDS_POST_OK.test(req.path)) return next()
+  const why = /^\/profiles/.test(req.path) ? 'Switching person needs a grown-up' : 'Only grown-ups can do that'
+  if (req.method === 'GET' && wantsPage(req)) return res.status(403).send(askGrownUp(req, why, req.originalUrl))
+  if (req.method === 'POST' && /^\/profiles/.test(req.path)) return res.status(403).send(askGrownUp(req, why, '/profiles'))
+  if (req.method === 'POST' && /^\/item\/([^/]+)\//.test(req.path)) return res.status(403).send(askGrownUp(req, why, req.path.split('/').slice(0, 3).join('/')))
+  res.status(403).send(req.accepts('html') ? askGrownUp(req, why, '/') : '')
+})
+app.use((req, res, next) => {
+  if (!/^\/item\/[^/]+\/(view|play|start)\b/.test(req.path) || !timeUp()) return next()
+  res.send(timeUpPage(req))
+})
+app.get('/kids/more', (req, res) => {
+  const p = meProfile()
+  if (!p.limit || (kidsMode() && !grownUp(req))) return res.redirect('/')
+  const day = watchLog.dayKey()
+  // 30 minutes more from now (or from the limit, if they're not over it yet)
+  const base = Math.max(todaySecs(p.id), allowance(p))
+  extraTime.set(p.id, { day, secs: base + 30 * 60 - p.limit * 60 })
+  res.redirect(safeNext(String(req.query.next || '/')).replace(/^\/kids\/more.*/, '/'))
+})
 const avatar = (p, big) => `<span class="avatar${big ? ' big' : ''}" style="--c:${COLORS[p.color % COLORS.length]}" aria-hidden="true">${esc([...p.name.trim()][0] || '?').toUpperCase()}</span>`
 function cleanName (v, except) {
   const name = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 24)
@@ -847,7 +954,7 @@ app.get('/profiles', (req, res) => {
   const tiles = profiles.map(p => edit
     ? `<a class="who" href="/profiles/${p.id}/edit">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span><span class="muted small">Edit</span></a>`
     : `<form method="post" action="/profiles/pick">${csrfField}<input type="hidden" name="id" value="${p.id}"><input type="hidden" name="next" value="${esc(next)}">
-       <button class="who${cur?.id === p.id ? ' on' : ''}">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span></button></form>`).join('')
+       <button class="who${cur?.id === p.id ? ' on' : ''}">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span>${p.kids ? '<span class="kids-tag">Kids</span>' : ''}</button></form>`).join('')
   const add = profiles.length < MAX_PROFILES ? `<a class="who add" href="/profiles/new?next=${encodeURIComponent(next)}"><span class="avatar big add" aria-hidden="true">${ICON.plus}</span><span class="who-name">Add person</span></a>` : ''
   res.send(page('Who’s watching?', `<div class="profiles-page">
     <h1>${edit ? 'Edit people' : 'Who’s watching?'}</h1>
@@ -863,12 +970,22 @@ app.post('/profiles/pick', checkCsrf, (req, res) => {
   res.redirect(safeNext(req.body.next))
 })
 
+const LIMITS = [0, 30, 45, 60, 90, 120, 180]
+// The checkboxes and limit on the person form: kids never see adult titles
+const profileFlags = body => {
+  const kids = body.kids === '1'
+  const limit = LIMITS.includes(Number(body.limit)) ? Number(body.limit) : 0
+  return { ...(kids ? { kids: true } : {}), ...(body.adult === '1' && !kids ? { adult: true } : {}), ...(limit ? { limit } : {}) }
+}
 const profileForm = ({ title, action, p = { name: '', color: profiles.length % COLORS.length }, error, next, del }) => page(title, `<div class="profiles-page narrow">
   <h1>${title}</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
   <form method="post" action="${action}" class="panel profile-form">${csrfField}<input type="hidden" name="next" value="${esc(next || '/')}">
     <label>Name<input name="name" value="${esc(p.name)}" maxlength="24" autocomplete="off" autofocus required></label>
     ${colorField(p.color)}
-    <label class="check adult-check"><input type="checkbox" name="adult" value="1"${p.adult ? ' checked' : ''}> Show adult titles <span class="muted small">Off by default. When it’s off, adult films and the Adult genre are hidden for this person.</span></label>
+    <label class="check kids-check"><input type="checkbox" name="kids" value="1"${p.kids ? ' checked' : ''}> Kids <span class="muted small">Only films and cartoons for children, a simpler Stream, and a grown-up’s sum to add or remove things or switch person.</span></label>
+    <label class="sel kids-limit"><span>Daily limit</span><select name="limit">${LIMITS.map(m => `<option value="${m}"${(p.limit || 0) === m ? ' selected' : ''}>${m ? fmtDur(m * 60) + ' a day' : 'No limit'}</option>`).join('')}</select>
+      <span class="muted small">When it’s used up, playing stops until tomorrow (a grown-up can allow more).</span></label>
+    <label class="check adult-check"><input type="checkbox" name="adult" value="1"${p.adult ? ' checked' : ''}> Show adult titles <span class="muted small">Off by default. When it’s off, adult films and the Adult genre are hidden for this person. Never for Kids.</span></label>
     <div class="btns"><button class="primary">Save</button><a class="btn ghost" href="/profiles${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Cancel</a></div>
   </form>${del || ''}</div>`, { bare: true, cls: 'center' })
 
@@ -880,9 +997,9 @@ app.post('/profiles/new', checkCsrf, (req, res) => {
   if (profiles.length >= MAX_PROFILES) return res.redirect('/profiles')
   const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
   const { name, error } = cleanName(req.body.name)
-  if (error) return res.status(400).send(profileForm({ title: 'Add a person', action: '/profiles/new', p: { name: String(req.body.name || ''), color, adult: req.body.adult === '1' }, error, next: safeNext(req.body.next) }))
+  if (error) return res.status(400).send(profileForm({ title: 'Add a person', action: '/profiles/new', p: { name: String(req.body.name || ''), color, ...profileFlags(req.body) }, error, next: safeNext(req.body.next) }))
   let id; do id = crypto.randomBytes(4).toString('hex'); while (profileById(id) || id === 'main')
-  profiles.push({ id, name, color, ...(req.body.adult === '1' ? { adult: true } : {}) })
+  profiles.push({ id, name, color, ...profileFlags(req.body) })
   saveProfiles()
   // the person who added them carries on as themselves; the new person picks their tile
   if (!profileCookie(req)) setProfileCookie(res, profiles[0].id)
@@ -901,9 +1018,10 @@ app.post('/profiles/:id/edit', checkCsrf, (req, res) => {
   if (!p) return res.redirect('/profiles?edit=1')
   const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
   const { name, error } = cleanName(req.body.name, p.id)
-  if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color, adult: req.body.adult === '1' }, error, next: '/profiles?edit=1' }))
-  Object.assign(p, { name, color })
-  if (req.body.adult === '1') p.adult = true; else delete p.adult
+  if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color, ...profileFlags(req.body) }, error, next: '/profiles?edit=1' }))
+  for (const k of ['kids', 'adult', 'limit']) delete p[k]
+  Object.assign(p, { name, color }, profileFlags(req.body))
+  recCache.delete(p.id)
   saveProfiles()
   res.redirect('/profiles?edit=1')
 })
@@ -963,7 +1081,7 @@ function continueItems () {
   for (const [id, p] of Object.entries(P())) {
     if (p.hidden) continue // taken off Continue; comes back when you watch it again
     const item = find(id); const f = p.files?.[p.idx]
-    if (!item || !f) continue
+    if (!item || !f || !allowed(item)) continue
     const paths = knownPaths(item)
     if (filePct(f) < 0.95) {
       const ep = paths && kind(paths[p.idx] || '') === 'video' && videoRows(paths).length > 1 ? parseEp(paths[p.idx]) : null
@@ -1296,7 +1414,9 @@ app.get('/item/:id', async (req, res) => {
     ${P()[item.id] && !P()[item.id].hidden && continueItems().some(c => c.item.id === item.id) ? `<form method="post" action="/item/${item.id}/continue">${csrfField}<button class="ghost small">Remove from Continue</button></form>` : ''}
     ${P()[item.id] ? `<form method="post" action="/item/${item.id}/continue" onsubmit="return confirm('Forget where you are in this? It starts from the beginning next time.')">${csrfField}<input type="hidden" name="forget" value="1"><button class="ghost small">Forget my place</button></form>` : ''}
     ${saved && (item.type === 'video' || item.type === 'auto') ? (isAdult(item) ? (adultOk() ? `<form method="post" action="/item/${item.id}/adult">${csrfField}<input type="hidden" name="adult" value="0"><button class="ghost small">Not adult</button></form>` : '') : `<form method="post" action="/item/${item.id}/adult">${csrfField}<input type="hidden" name="adult" value="1"><button class="ghost small" title="Hide it from people who don’t see adult titles">Mark as adult</button></form>`) : ''}
+    ${profiles.some(p => p.kids) && (item.type === 'video' || item.type === 'auto') ? `<form method="post" action="/item/${item.id}/kids">${csrfField}<input type="hidden" name="ok" value="${forKids(item) ? '0' : '1'}"><button class="ghost small" title="${forKids(item) ? 'Kids can see this now. Hide it from them' : 'Kids can’t see this now. Let them'}">${forKids(item) ? 'Not for kids' : 'OK for kids'}</button></form>` : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
+  const kid = kidsMode()
   // One line of the facts people look for first; the less useful bits go by the file list
   const chips = extra => {
     const year = (item.year || '').slice(0, 4) || (rating?.year ? String(rating.year) : '')
@@ -1324,10 +1444,10 @@ app.get('/item/:id', async (req, res) => {
     if (ready === 'err') {
       const msg = await p.catch(e => e.message)
       return res.send(page(item.title, itemHero(item, [chips(''), `<p class="error">Couldn’t load this torrent: ${esc(msg)}</p>
-        <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${desc}${actions}`])))
+        <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${desc}${kid ? '' : actions}`])))
     }
     if (!ready) {
-      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${desc}${actions}`]) + (versionList ? `<div class="detail-list">${versionList}</div>` : ''), { refresh: 3 }))
+      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${desc}${kid ? '' : actions}`]) + (versionList ? `<div class="detail-list">${versionList}</div>` : ''), { refresh: 3 }))
     }
   }
 
@@ -1360,8 +1480,8 @@ app.get('/item/:id', async (req, res) => {
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
   res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${collPicker(item, req.query.coll)}${saveBtn}</div>${collChips(item)}${desc}${imdbFix}`]) +
-    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${versionList}${subsPanel(item, files, media)}${actions}</div>`))
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : collPicker(item, req.query.coll) + saveBtn}</div>${kid ? '' : collChips(item)}${desc}${kid ? '' : imdbFix}`]) +
+    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media) + actions}</div>`))
 })
 
 app.get('/item/:id/start', async (req, res) => {
@@ -1399,7 +1519,7 @@ app.post('/api/watchlist', express.json({ limit: '4kb' }), inProfile, (req, res)
 })
 
 // The list itself. Entries for library items use the live item, so titles and covers stay current.
-const listItems = () => me().watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } })
+const listItems = () => me().watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } }).filter(i => allowed(i))
 
 // ------------------------------------------------------------------ search
 // Every item as a searchable doc (see search.js), rebuilt only when the item or its info changes
@@ -1512,8 +1632,10 @@ app.get('/search/online', async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 200)
   const type = TYPES.includes(req.query.type) ? req.query.type : ''
   if (!q) return res.send('')
-  const sources = VISIBLE.filter(s => !type || s.type === type || (type === 'video' && s.type === 'video'))
-  const all = await Promise.all(sources.map(s => Promise.race([searchSource(s, q), new Promise(r => setTimeout(() => r({ results: [] }), 12_000))])))
+  const kid = kidsMode()
+  const sources = kid ? [genreSource(GENRE.Family), genreSource(GENRE.Animation), ...FILM_SOURCES()] : VISIBLE.filter(s => !type || s.type === type || (type === 'video' && s.type === 'video'))
+  let all = await Promise.all(sources.map(s => Promise.race([searchSource(s, q), new Promise(r => setTimeout(() => r({ results: [] }), 12_000))])))
+  if (kid) all = all.map((r, n) => ({ results: (n === 0 ? kidsTag(r.results) : r.results || []).filter(x => allowed(asItem(x), x)) }))
   // Titles that match what you typed first, taking turns between sources so one big catalog doesn't fill the row
   const pq = finder.parseQuery(q)
   const lists = all.map(r => (r.results || []).slice(0, 12).map((x, n) => ({ x, n, m: finder.score(finder.makeDoc([{ kind: 'title', weight: 10, text: x.title }]), { ...pq, years: null, type: null })?.score || 0 })))
@@ -1561,7 +1683,7 @@ app.get('/list', (req, res) => {
 // An entry is the live item when it's in the library or known online, or its saved snapshot.
 const collItem = e => find(e.id) || (e.id.startsWith('r.') ? { ...e, origin: 'remote' } : null)
 function collItems (c) {
-  const list = c.items.map(e => ({ e, i: collItem(e) })).filter(x => x.i)
+  const list = c.items.map(e => ({ e, i: collItem(e) })).filter(x => x.i && allowed(x.i))
   const yr = i => yearOf(i, ratingFor(i)) || 9999
   if (c.sort === 'year') list.sort((a, b) => yr(a.i) - yr(b.i) || a.i.title.localeCompare(b.i.title, undefined, { numeric: true }))
   else if (c.sort === 'title') list.sort((a, b) => a.i.title.localeCompare(b.i.title, undefined, { numeric: true }))
@@ -1714,6 +1836,7 @@ app.post('/api/progress', express.json({ limit: '4kb' }), inProfile, (req, res) 
   P()[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } } // watching again brings it back to Continue
   saveProgress()
   if (entry.pos != null || entry.pct != null) watchLog.heard(meProfile().id, find(id), idx, entry, prevPct)
+  if (timeUp()) return res.json({ over: true, name: meProfile().name })
   res.sendStatus(204)
 })
 
@@ -2405,7 +2528,28 @@ async function topRatedFree (q) {
   return all.flatMap(r => r.results)
 }
 
+// "Find more" for kids: free family films and cartoons, and (when searching) films from everywhere
+// that IMDb says are for children
+async function kidsDiscover (req, res) {
+  const q = String(req.query.q || '').trim().slice(0, 200)
+  const [fam, ani, ...films] = await Promise.all([GENRE.Family, GENRE.Animation].map(g => searchSource(genreSource(g), q))
+    .concat(q ? FILM_SOURCES().map(s => searchSource(s, q)) : []))
+  const ranked = list => rankItems(list, {}, { sorts: ['best'], defaultSort: 'best', toItem: asItem, dedupe: true }).list
+  const shelves = [
+    ['Family films', ranked(kidsTag(fam.results)), genreLink(GENRE.Family)],
+    ['Cartoons', ranked(ani.results || []), genreLink(GENRE.Animation)],
+    ['More films', ranked(films.flatMap(r => r.results || [])), null]
+  ].filter(([, l]) => l.length)
+  const rowsK = shelves.map(([t, l, more]) => `<section class="shelf"><div class="shelf-head"><h2>${t}</h2>${more && !q ? `<a href="${more}">See all</a>` : ''}</div>
+    <div class="rail">${l.slice(0, 24).map(e => discoverCard(e.x, false)).join('')}</div></section>`).join('')
+  res.send(page('Find more', `<div class="discover-head"><h1>Find more</h1><p class="muted">Free films and cartoons to watch now.</p>
+    <form class="discover-search" action="/discover" method="get">${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search films and cartoons…" aria-label="Search films and cartoons"><button class="primary">Search</button></form>
+    ${q ? '' : genreChips(null, 'Kinds')}</div>
+    <div class="rows discover-rows">${rowsK || `<p class="empty narrow-page">${q ? `Nothing for kids called “${esc(q)}”. Try other words.` : 'Nothing here right now. Try again in a minute.'}</p>`}</div>`, { nav: 'discover' }))
+}
+
 app.get('/discover', async (req, res) => {
+  if (kidsMode()) return kidsDiscover(req, res)
   const q = String(req.query.q || '').trim().slice(0, 200)
   const one = SOURCE[req.query.src] && VISIBLE.includes(SOURCE[req.query.src]) ? SOURCE[req.query.src] : null
   const best = req.query.src === 'best'
@@ -2456,7 +2600,10 @@ app.get('/discover', async (req, res) => {
 // ------------------------------------------------------------------ genres
 // IMDb genres, from Documentaries to Adult, across your library and the free online sources.
 // Adult titles only show for people who switched on "Show adult titles" in their profile.
-const genresFor = () => GENRES.filter(g => !g.adult || adultOk())
+const KIDS_GENRES = new Set(['Family', 'Animation', 'Comedy', 'Adventure', 'Fantasy', 'Musical', 'Music', 'Sci-Fi'])
+const genresFor = () => GENRES.filter(g => kidsMode() ? KIDS_GENRES.has(g.key) : !g.adult || adultOk())
+// The free family films: everything there is meant for children, even what IMDb doesn't know
+const kidsTag = results => (results || []).map(x => ({ ...x, kids: true }))
 const genreLink = g => `/genres/${encodeURIComponent(g.key)}`
 const inGenre = (i, g) => g.adult ? isAdult(i) : !!ratingFor(i)?.genres?.includes(g.key)
 const genreChips = (cur, label = 'Genres') => `<div class="genre-chips"><span class="muted small">${label}</span>${genresFor().map(g =>
@@ -2477,7 +2624,7 @@ app.get('/genres', (req, res) => {
 
 app.get('/genres/:key', async (req, res) => {
   const g = GENRE[req.params.key]
-  if (!g) return res.redirect('/genres')
+  if (!g || (kidsMode() && !KIDS_GENRES.has(g.key))) return res.redirect('/genres')
   if (g.adult && !adultOk()) {
     return res.status(403).send(page('Adult', `<div class="empty-hero small"><h1>Adult titles are off for ${esc(meProfile().name)}</h1>
       <p class="muted">Switch on <b>Show adult titles</b> for this person under People, then come back.</p>
@@ -2487,7 +2634,7 @@ app.get('/genres/:key', async (req, res) => {
   const mine = rankItems(shown().filter(i => (i.type === 'video' || i.type === 'auto') && inGenre(i, g)), {}, { sorts: ['best'], defaultSort: 'best' }).list.map(e => e.i)
   const r = await searchSource(genreSource(g), q)
   // Online results the Archive tags with this genre; when IMDb knows the title, it has to agree
-  const fits = r.results.filter(x => { const rt = ratingFor(asItem(x)); return g.adult || !rt || rt.genres.includes(g.key) })
+  const fits = (kidsMode() && g.key === 'Family' ? kidsTag(r.results) : r.results).filter(x => { const rt = ratingFor(asItem(x)); return g.adult || !rt || rt.genres.includes(g.key) })
   const rk = rankItems(fits, req.query, { sorts: VIDEO_SORTS_DISC.filter(k => k !== 'source'), defaultSort: 'best', toItem: asItem, dedupe: true })
   const hidden = Object.fromEntries([['q', q]].filter(([, v]) => v))
   const mineRow = mine.length ? `<section class="shelf flush"><div class="shelf-head"><h2>In your library</h2>${mine.length > 12 ? `<a href="/?type=video&genre=${encodeURIComponent(g.key)}">See all ${mine.length}</a>` : ''}</div>
@@ -2500,6 +2647,17 @@ app.get('/genres/:key', async (req, res) => {
       ${r.error ? `<p class="error">Couldn’t reach the online sources: ${esc(r.error)}</p>` : fits.length
         ? `${filterBar(genreLink(g), hidden, rk)}${rk.list.length ? `<div class="grid">${rk.list.map(e => discoverCard(e.x, false)).join('')}</div>` : '<p class="empty">Nothing matches these filters.</p>'}`
         : '<p class="empty">Nothing found.</p>'}</div>`, { nav: 'discover' }))
+})
+
+// A grown-up says a title is OK for kids, or isn't (kids profiles can't reach this: see KIDS_POST_OK)
+app.post('/item/:id/kids', checkCsrf, inProfile, async (req, res) => {
+  const item = find(req.params.id) || await getItem(req.params.id).catch(() => null)
+  if (item) {
+    kidsMarks[item.id] = req.body.ok === '1'
+    saveKidsMarks()
+    for (const p of profiles) if (p.kids) recCache.delete(p.id)
+  }
+  res.redirect(`/item/${encodeURIComponent(req.params.id)}`)
 })
 
 // Mark a title in your library as adult (or not), when IMDb doesn't know it
@@ -2569,16 +2727,17 @@ async function recommend (pid) {
   const done = id => Object.values(st.progress[id]?.files || {}).some(f => filePct(f) >= 0.9) || (watchLog.load(pid).items[id]?.secs || 0) > 40 * 60
 
   // the pool: your top genres online, the film sources, and your library
-  const genres = [...new Set([...taste.top.slice(0, 4), 'Documentary'])].filter(g => GENRE[g] && (!GENRE[g].adult || taste.adult))
+  const kid = person?.kids === true
+  const genres = kid ? ['Family', 'Animation'] : [...new Set([...taste.top.slice(0, 4), 'Documentary'])].filter(g => GENRE[g] && (!GENRE[g].adult || taste.adult))
   const fetched = await Promise.all([
-    ...genres.map(async g => ({ g, r: await searchSource(genreSource(GENRE[g]), '') })),
+    ...genres.map(async g => { const r = await searchSource(genreSource(GENRE[g]), ''); return { g, r: kid && g === 'Family' ? { results: kidsTag(r.results) } : r } }),
     ...FILM_SOURCES().map(async s => ({ g: null, r: await searchSource(s, '') }))
   ])
   const pool = new Map() // key -> { i, x, r, genres, from }
   const add = (i, x, from) => {
     if (!i || (i.type !== 'video' && i.type !== 'auto')) return
     if (hidden.has(i.id) || done(i.id) || st.progress[i.id]) return
-    if (!taste.adult && isAdult(i, x)) return
+    if (!allowed(i, x)) return
     const r = ratingFor(i)
     const key = r?.id || normT(i.title)
     if (!key) return
@@ -2627,7 +2786,7 @@ async function recommend (pid) {
   }
   // your favourite genres, or documentaries to start with
   const favs = taste.top.length ? taste.top.slice(0, 2) : []
-  for (const g of [...favs, 'Documentary']) {
+  for (const g of kid ? [...favs.filter(g => KIDS_GENRES.has(g)), 'Family', 'Animation'] : [...favs, 'Documentary']) {
     if (sections.filter(x => x.genre).length >= 2) break
     if (!GENRE[g] || sections.some(x => x.genre === g)) continue
     // titles IMDb knows first (a real film, with a rating), then the Archive's own uploads

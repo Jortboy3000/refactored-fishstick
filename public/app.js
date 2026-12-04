@@ -302,3 +302,19 @@ document.addEventListener('click', function (e) {
     undoToast('Won’t suggest that again', function () { post(true).then(function () { location.reload() }) })
   }).catch(function () { btn.disabled = false; toast('Couldn’t hide it') })
 })
+
+// Daily limit used up while watching: pause everything and say goodnight
+window.addEventListener('stream:timeup', function (e) {
+  document.querySelectorAll('video, audio').forEach(function (m) { try { m.pause() } catch (_) {} })
+  if (document.getElementById('timeup')) return
+  var d = document.createElement('div')
+  d.id = 'timeup'; d.className = 'timeup'; d.setAttribute('role', 'alertdialog'); d.setAttribute('aria-labelledby', 'timeup-h')
+  d.innerHTML = '<div class="timeup-box"><div class="grownup-face" aria-hidden="true">🌙</div><h2 id="timeup-h">That’s all for today</h2>' +
+    '<p class="muted"></p><div class="btns" style="justify-content:center"><a class="btn primary" href="/">Home</a>' +
+    '<a class="btn ghost" href="/kids/more?next=' + encodeURIComponent(location.pathname + location.search) + '">A grown-up can allow 30 more minutes</a></div></div>'
+  d.querySelector('p').textContent = 'Time’s up for ' + ((e.detail && e.detail.name) || 'today') + '. See you tomorrow!'
+  document.body.appendChild(d)
+  // keep it paused if someone presses play underneath
+  document.addEventListener('play', function (ev) { if (document.getElementById('timeup')) ev.target.pause() }, true)
+  d.querySelector('a').focus()
+})

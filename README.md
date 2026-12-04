@@ -222,6 +222,17 @@ There are no passwords per person; it's for sharing at home, not for keeping sec
 The first person keeps the original `data/progress.json` and `data/watchlist.json`; others are
 stored in `data/profiles/<id>/`.
 
+## Kids mode
+
+Tick **Kids** when you add or edit a person (People → Edit people). That person gets:
+
+- **Only things for children.** From IMDb: Family films and shows, and animated films and shorts (an animated *series* needs Family too, so things like adult cartoons stay out). Never Horror, Thriller, Crime, War or adult titles. Online, the free family films, and anything IMDb agrees is for kids.
+- **A simpler Stream:** Home, My List and **Find more** (free family films and cartoons), bigger posters, and none of the grown-up buttons.
+- **Ask a grown-up:** adding or removing things, settings, and switching person show a times-table sum first. It's a speed bump for little ones, not a password. A right answer counts for 15 minutes.
+- **Daily limit** (optional, on the same form): when today's time is used up, playing pauses and says goodnight. A grown-up can allow 30 more minutes. It counts real watching time (the same as Stats).
+
+The filter is a good guess, not a guarantee. On any film's page, grown-ups get **OK for kids** / **Not for kids** to decide for themselves.
+
 ## Library check: bad files, duplicates and tidy names
 
 **Status → Library check** (`/tidy`). It runs by itself a minute after Stream starts and once a day,
