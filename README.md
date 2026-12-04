@@ -226,7 +226,7 @@ stored in `data/profiles/<id>/`.
 
 Tick **Kids** when you add or edit a person (People → Edit people). That person gets:
 
-- **Only things for children.** From IMDb: Family films and shows, and animated films and shorts (an animated *series* needs Family too, so things like adult cartoons stay out). Never Horror, Thriller, Crime, War or adult titles. Online, the free family films, and anything IMDb agrees is for kids.
+- **Only things for children.** Family and animated films and shows rated for ages 8 and under (G, PG, U, FSK 6, 0+ and so on). The age is the middle of what the rating boards say (MPA, BBFC, FSK, Australia, Netflix and about 20 more, from [Wikidata](https://www.wikidata.org), fetched once a week with the IMDb ratings), so *Paw Patrol* and *Toy Story* are in and *Sausage Party* and *Rick and Morty* are out. A title's page shows its age ("Ages 12+"). Nothing rated it: Family films and shows, and animated films and shorts (an animated *series* needs Family too). Never Horror, War or adult titles. Online, the free family films, and anything IMDb agrees is for kids.
 - **A simpler Stream:** Home, My List and **Find more** (free family films and cartoons), bigger posters, and none of the grown-up buttons.
 - **Ask a grown-up:** adding or removing things, settings, and switching person show a times-table sum first. It's a speed bump for little ones, not a password. A right answer counts for 15 minutes.
 - **Daily limit** (optional, on the same form): when today's time is used up, playing pauses and says goodnight. A grown-up can allow 30 more minutes. It counts real watching time (the same as Stats).

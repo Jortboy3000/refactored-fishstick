@@ -7,11 +7,12 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import readline from 'node:readline'
 import { Readable } from 'node:stream'
+import { fetchAges } from './agerating.js'
 
 const BASE = 'https://datasets.imdbws.com'
 const MIN_VOTES = 100 // skips the long tail of tiny titles: keeps the index small and matches cleaner
 const MAX_AGE = 7 * 24 * 3600_000
-const VERSION = 2 // 2: adult titles kept (marked), so they can be shown to people who want them
+const VERSION = 3 // 2: adult titles kept (marked), so they can be shown to people who want them. 3: age ratings
 const TYPES = { movie: 'Movie', tvMovie: 'TV movie', tvSeries: 'TV series', tvMiniSeries: 'Mini-series', short: 'Short', tvSpecial: 'TV special', video: 'Video', tvShort: 'Short' }
 
 let index = null // normalised title -> [record]
@@ -45,7 +46,7 @@ export function parseRelease (name) {
 const rec = a => {
   const genres = a[6] ? a[6].split(',') : []
   if (a[9] && !genres.includes('Adult')) genres.push('Adult')
-  return { id: a[0], year: a[1], rating: a[2], votes: a[3], type: TYPES[a[4]] || a[4], runtime: a[5], genres, title: a[7], adult: !!a[9] }
+  return { id: a[0], year: a[1], rating: a[2], votes: a[3], type: TYPES[a[4]] || a[4], runtime: a[5], genres, title: a[7], adult: !!a[9], age: a[10] ?? null }
 }
 
 function setIndex (data) {
@@ -76,6 +77,7 @@ async function tsv (name, onRow) {
 // Download IMDb's files and boil them down: { v, builtAt, titles }
 export async function buildData () {
   console.log('IMDb: downloading ratings…')
+  const agesP = fetchAges().catch(e => { console.log('Age ratings:', e.message); return null }) // alongside, from Wikidata
   const ratings = new Map()
   await tsv('title.ratings', ([id, rating, votes]) => { if (Number(votes) >= MIN_VOTES) ratings.set(id, [Number(rating), Number(votes)]) })
   console.log(`IMDb: ${ratings.size} rated titles; downloading titles (about 230 MB, once a week)…`)
@@ -86,6 +88,12 @@ export async function buildData () {
     const n = v => (v === '\\N' ? null : v)
     titles.push([id, Number(n(start)) || null, r[0], r[1], type, Number(n(runtime)) || null, n(genres) || '', primary, original !== primary ? original : '', adult === '1' ? 1 : 0])
   })
+  const ages = await agesP
+  if (ages) {
+    let n = 0
+    for (const a of titles) { const age = ages.get(a[0]); if (age != null) { a[10] = age; n++ } }
+    console.log(`Age ratings: ${n} titles rated`)
+  }
   console.log(`IMDb: ${titles.length} titles indexed`)
   return { v: VERSION, builtAt: Date.now(), titles }
 }

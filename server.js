@@ -107,12 +107,15 @@ const meProfile = () => profileById(who.getStore()) || profiles[0]
 // Adult titles: only for people who switched them on. Marked by IMDb, by the source, by hand, or by name.
 const adultOk = () => meProfile()?.adult === true
 const isAdult = (i, x) => i.adult === true || x?.adult === true || (i.adult !== false && !!(ratingFor(i)?.adult || ADULT_WORDS.test(i.title || '')))
-// Kids mode: a person who only sees things for children. From IMDb: Family, or animated films and
-// shorts (an animated series needs Family too), never Horror, Thriller, Crime, War or adult. IMDb
-// doesn't know it: only if it came from the free family films, or a grown-up marked it OK for kids.
+// Kids mode: a person who only sees things for children. With an age rating (from Wikidata, see
+// agerating.js): Family or Animation, rated for ages 8 and under (G, PG, U, FSK 6, 0+…), never Horror or War.
+// IMDb knows it but nobody rated it: Family, or animated films and shorts (an animated series needs
+// Family too), never Horror, Thriller, Crime, War or adult. IMDb doesn't know it: only if it came
+// from the free family films, or a grown-up marked it OK for kids.
 const kidsMode = () => meProfile()?.kids === true
 const NOT_FOR_KIDS = new Set(['Horror', 'Thriller', 'Crime', 'War', 'Adult', 'Film-Noir'])
 const KID_FILMS = new Set(['Movie', 'TV movie', 'Short', 'Video'])
+const KIDS_AGE = 8
 const KID_WORDS = /\b(horror|zombies?|massacre|slasher|gore|gory|murders?|killers?|killing|satan\w*|demons?|exorcis\w*|nazis?|drugs?|sex\w*|nude\w*|xxx|bloody|bloodbath|ytp|poop)\b/i
 const KIDS_SEEN = path.join(DATA, 'kids-seen.json') // online family films a child has been shown, so they open later too
 const kidsSeen = new Set(readJson(KIDS_SEEN, []))
@@ -124,7 +127,11 @@ function forKids (i, x) {
   if (kidsMarks[i.id] != null) return kidsMarks[i.id]
   if (isAdult(i, x) || KID_WORDS.test(i.title || '')) return false
   const r = ratingFor(i)
-  if (r) return !r.genres.some(g => NOT_FOR_KIDS.has(g)) && (r.genres.includes('Family') || (r.genres.includes('Animation') && KID_FILMS.has(r.type)))
+  if (r) {
+    const kidsy = r.genres.includes('Family') || r.genres.includes('Animation')
+    if (r.age != null) return kidsy && r.age <= KIDS_AGE && !r.genres.some(g => g === 'Horror' || g === 'War') && !r.adult
+    return !r.genres.some(g => NOT_FOR_KIDS.has(g)) && (r.genres.includes('Family') || (r.genres.includes('Animation') && KID_FILMS.has(r.type)))
+  }
   if (kidsSeen.has(i.id)) return true
   if (x?.kids && i.id) {
     kidsSeen.add(i.id)
@@ -1448,7 +1455,7 @@ app.get('/item/:id', async (req, res) => {
   const plot = item.description || found?.description || ''
   const desc = `${credits ? `<p class="meta credits">${esc(credits)}</p>` : ''}${plot ? `<p class="desc">${esc(plot)}</p>` : ''}${!item.description && found?.description && found.source ? `<p class="muted small source-note">Summary from ${esc(found.source)}</p>` : ''}`
   const rating = ratingFor(item)
-  const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb · ${fmtVotes(rating.votes)} votes"><b>IMDb</b> ★ ${rating.rating.toFixed(1)}</a>` : ''
+  const imdbChips = rating ? `<a class="chip imdb" href="https://www.imdb.com/title/${rating.id}/" target="_blank" rel="noopener noreferrer" title="${esc(rating.title)} (${rating.year || '?'}) on IMDb · ${fmtVotes(rating.votes)} votes"><b>IMDb</b> ★ ${rating.rating.toFixed(1)}</a>${rating.age != null ? `<span class="chip" title="The middle of what film rating boards say (from Wikidata)">${rating.age ? `Ages ${rating.age}+` : 'All ages'}</span>` : ''}` : ''
   const canRate = (item.type === 'video' || item.type === 'auto') && imdb.status().state === 'ready'
   const imdbFix = canRate ? `<details class="imdb-fix"><summary>${rating ? `Matched to “${esc(rating.title)}” (${rating.year || '?'}, ${esc(rating.type)}). Wrong?` : 'No IMDb rating found. Set it?'}</summary>
     <form method="post" action="/item/${item.id}/imdb" class="inline-form">${csrfField}<input name="imdb" placeholder="IMDb link or tt1234567, or “none”" aria-label="IMDb link or ID">

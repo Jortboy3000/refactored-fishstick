@@ -18,9 +18,9 @@ if (ratings) {
 let asked = false
 function buildRatings () {
   const host = process.env.VERCEL_PROJECT_PRODUCTION_URL
-  if (ratings || asked || !host) return
+  if ((ratings && imdb.status().builtAt) || asked || !host) return // builtAt is 0 for an index from an older Stream
   asked = true
-  console.log('IMDb: no ratings yet, building them')
+  console.log(ratings ? 'IMDb: ratings are from an older Stream, rebuilding them' : 'IMDb: no ratings yet, building them')
   waitUntil(fetch(`https://${host}/api/imdb-build?key=${store.jobKey('imdb-build')}`).then(r => r.text()).then(t => console.log('IMDb build:', t)).catch(e => console.error('IMDb build:', e.message)))
 }
 
