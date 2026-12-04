@@ -17,6 +17,8 @@ import { SOURCE, VISIBLE } from './sources.js'
 import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
 import * as art from './artwork.js'
+import * as swarm from './swarm.js'
+import parseTorrent from 'parse-torrent'
 import QRCode from 'qrcode'
 import * as localname from './localname.js'
 import * as tailscale from './tailscale.js'
@@ -54,6 +56,7 @@ function checkPassword (pw) {
 }
 const saveNetwork = () => fs.writeFileSync(NETWORK, JSON.stringify(network))
 imdb.init(DATA)
+swarm.init(DATA)
 
 // ------------------------------------------------------------------ storage
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return fallback } }
@@ -176,6 +179,83 @@ function addItem (fields) {
   return item
 }
 
+// ------------------------------------------------------------------ torrent health and versions
+// See swarm.js. Seeds are checked every few hours; when you have several versions of the same
+// release, the one with the most seeds is the one shown and played.
+const hashOf = i => i.infoHash || infoHash(i.source)
+const healthOf = i => i.origin === 'torrent' ? swarm.get(hashOf(i)) : null
+const keyCache = new Map()
+const vKey = i => { let k = keyCache.get(i.title); if (k === undefined) { k = swarm.versionKey(i.title); keyCache.set(i.title, k); if (keyCache.size > 20000) keyCache.clear() } return k }
+const sameKind = (a, b) => a.type === b.type || a.type === 'auto' || b.type === 'auto'
+// torrent items grouped by release: key -> [items]
+function versionGroups () {
+  const g = new Map()
+  for (const i of catalog) {
+    if (i.origin !== 'torrent') continue
+    const k = vKey(i); if (!k) continue
+    if (!g.has(k)) g.set(k, [])
+    g.get(k).push(i)
+  }
+  return g
+}
+const versionsOf = (item, groups = versionGroups()) => {
+  if (item.origin !== 'torrent') return []
+  const vs = (groups.get(vKey(item)) || []).filter(o => sameKind(o, item))
+  return vs.length > 1 ? vs : []
+}
+function bestOf (item, groups) {
+  const vs = versionsOf(item, groups)
+  if (!vs.length) return item
+  const b = swarm.pickBest(vs.map(v => { const h = healthOf(v); return { id: v.id, seeds: h && (h.ok || h.seeds) ? h.seeds : null, res: swarm.qualityOf(v.title).res } }))
+  return (b && vs.find(v => v.id === b.id)) || item
+}
+const started = id => allStores().some(st => st.progress[id])
+// The library as shown: slower duplicate versions left out (unless someone has started one)
+function shown () {
+  const groups = versionGroups()
+  return catalog.filter(i => i.origin !== 'torrent' || started(i.id) || bestOf(i, groups) === i)
+}
+// Go to the faster version instead, when it's clearly faster and this one isn't started
+function fasterVersion (item, req) {
+  if (item.origin !== 'torrent' || req.query.keep || started(item.id)) return null
+  const b = bestOf(item)
+  if (b === item) return null
+  const mine = healthOf(item)?.seeds || 0
+  return healthOf(b)?.seeds >= Math.max(mine * 1.5, mine + 3) ? b : null
+}
+function healthChip (item) {
+  const h = healthOf(item)
+  if (!h || (!h.ok && !h.seeds)) return item.origin === 'torrent' ? '<span class="chip muted" title="Asking trackers how many people share this">Checking seeds…</span>' : ''
+  const lvl = h.seeds >= 20 ? 'good' : h.seeds >= 3 ? 'ok' : 'bad'
+  return `<span class="chip seeds ${lvl}" title="${h.seeds} people have the whole thing (seeds), ${h.peers} are still downloading (peers)"><i></i>${swarm.fmtCount(h.seeds)} seed${h.seeds === 1 ? '' : 's'} · ${swarm.fmtCount(h.peers)} peer${h.peers === 1 ? '' : 's'}</span>`
+}
+// .torrent links don't say their info hash until fetched: read them (small files) in the background
+const parsing = new Set()
+async function resolveTorrentFiles (items) {
+  for (const i of items.filter(i => i.origin === 'torrent' && !hashOf(i) && !parsing.has(i.id)).slice(0, 50)) {
+    parsing.add(i.id)
+    try {
+      let buf
+      if (/^https?:/i.test(i.source)) {
+        const r = await fetch(i.source, { headers: { 'User-Agent': 'Stream/1.0 (personal media app)' }, signal: AbortSignal.timeout(15000) })
+        if (!r.ok || Number(r.headers.get('content-length') || 0) > 5e6) continue
+        buf = Buffer.from(await r.arrayBuffer())
+      } else if (fs.existsSync(i.source)) buf = fs.readFileSync(i.source)
+      if (!buf || buf.length > 5e6) continue
+      const t = await parseTorrent(buf)
+      if (t?.infoHash) { i.infoHash = t.infoHash; i.trackers = (t.announce || []).slice(0, 20); save() }
+    } catch {} finally { parsing.delete(i.id) }
+  }
+}
+async function checkHealth (items = catalog, force = false) {
+  const torrents = items.filter(i => i.origin === 'torrent')
+  if (!torrents.length) return
+  await resolveTorrentFiles(torrents)
+  await swarm.refresh(torrents.map(i => ({ hash: hashOf(i), trackers: swarm.trackersOf(i.source, i.trackers || []) })), { force })
+}
+setTimeout(() => checkHealth().catch(() => {}), 15_000).unref()
+setInterval(() => checkHealth().catch(() => {}), 30 * 60_000).unref()
+
 // ------------------------------------------------------------------ file kinds
 const MIME = {
   mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg', mov: 'video/mp4', avi: 'video/x-msvideo', wmv: 'video/x-ms-wmv', flv: 'video/x-flv', mpg: 'video/mpeg', mpeg: 'video/mpeg', m2ts: 'video/mp2t', mts: 'video/mp2t', vob: 'video/mpeg', '3gp': 'video/3gpp', divx: 'video/x-msvideo',
@@ -214,7 +294,8 @@ function guessType (files) {
 }
 
 // ------------------------------------------------------------------ torrents
-const client = new WebTorrent()
+// More connections than the default 55, so popular torrents fill your connection
+const client = new WebTorrent({ maxConns: 100 })
 client.on('error', err => console.error('torrent client:', err.message))
 const active = new Map() // item id -> Promise<torrent>
 const loaded = new Map() // item id -> torrent, once metadata is in
@@ -223,7 +304,8 @@ function getTorrent (item, timeoutMs = 90_000) {
   if (active.has(item.id)) return active.get(item.id)
   const p = new Promise((resolve, reject) => {
     // deselect: nothing downloads until something is actually played
-    const t = client.add(item.source, { path: path.join(CACHE, item.id), deselect: true })
+    // announce: well-known public trackers on top of the torrent's own, so peers turn up sooner
+    const t = client.add(item.source, { path: path.join(CACHE, item.id), deselect: true, announce: swarm.TRACKERS })
     const timer = setTimeout(() => reject(new Error('Timed out finding peers for this torrent')), timeoutMs)
     t.once('ready', () => {
       clearTimeout(timer)
@@ -233,6 +315,7 @@ function getTorrent (item, timeoutMs = 90_000) {
       if (item.type === 'auto') { item.type = guessType(t.files); changed = true }
       const paths = t.files.map(f => f.path)
       if (JSON.stringify(item.paths) !== JSON.stringify(paths)) { item.paths = paths; changed = true }
+      if (!item.infoHash && t.infoHash) { item.infoHash = t.infoHash; item.trackers = (t.announce || []).filter(a => !swarm.TRACKERS.includes(a)).slice(0, 20); changed = true }
       if (changed) save()
       resolve(t)
     })
@@ -403,6 +486,7 @@ async function importFromUrl (url, { type = 'auto', follow = 0 } = {}) {
     addItem({ origin: 'torrent', source: f.source, title: f.title || magnetName(f.source), description: f.description, type })
     added++
   }
+  if (added) setTimeout(() => checkHealth().catch(() => {}), 500)
   return { added, skipped, found: unique.length }
 }
 
@@ -882,7 +966,7 @@ app.get('/', (req, res) => {
   // Search results or one category: a grid
   if (q || type) {
     const needle = q.toLowerCase()
-    const matches = catalog.filter(i => (!type || i.type === type) && (!needle || (i.title + ' ' + i.description).toLowerCase().includes(needle)))
+    const matches = shown().filter(i => (!type || i.type === type) && (!needle || (i.title + ' ' + i.description).toLowerCase().includes(needle)))
     const videoish = type === 'video' || (!type && matches.some(i => i.type === 'video' || i.type === 'auto'))
     const rk = rankItems(matches, req.query, { sorts: videoish ? VIDEO_SORTS_LIB : OTHER_SORTS_LIB, defaultSort: videoish ? 'best' : 'added', rated: videoish, library: true })
     const items = rk.list.map(e => e.i)
@@ -896,8 +980,9 @@ app.get('/', (req, res) => {
 
   // Home: hero + rows
   const cont = continueItems()
-  const recent = [...catalog].sort((a, b) => b.added - a.added)
-  const best = rankItems(catalog.filter(i => i.type === 'video' || i.type === 'auto'), {}, { sorts: ['best'], defaultSort: 'best' }).list.filter(e => e.r && !watched(e.i))
+  const lib = shown()
+  const recent = [...lib].sort((a, b) => b.added - a.added)
+  const best = rankItems(lib.filter(i => i.type === 'video' || i.type === 'auto'), {}, { sorts: ['best'], defaultSort: 'best' }).list.filter(e => e.r && !watched(e.i))
   const heroPick = cont.find(c => coverUrl(c.item))?.item || best.find(e => coverUrl(e.i) && e.r.rating >= 7)?.i || recent.find(coverUrl) || cont[0]?.item || recent[0]
   const heroCont = cont.find(c => c.item === heroPick)
   const cover = coverUrl(heroPick)
@@ -1143,7 +1228,21 @@ function subsPanel (item, files, media) {
 app.get('/item/:id', async (req, res) => {
   const item = await loadItem(req, res)
   if (!item) return
+  const faster = fasterVersion(item, req)
+  if (faster) return res.redirect(`/item/${faster.id}`)
   const isTorrent = item.origin === 'torrent'
+  const versions = versionsOf(item)
+  if (isTorrent) checkHealth(versions.length ? versions : [item]).catch(() => {})
+  const versionList = versions.length ? (() => {
+    const best = bestOf(item)
+    const rowsV = versions.map(v => ({ v, h: healthOf(v), q: swarm.qualityOf(v.title) }))
+      .sort((a, b) => (b.h?.seeds ?? -1) - (a.h?.seeds ?? -1))
+    return `<div class="versions"><h2>Versions <span class="muted small">the one with the most seeds plays fastest</span></h2><ul>${rowsV.map(({ v, h, q }) =>
+      `<li${v === item ? ' class="current"' : ''}><a href="/item/${v.id}?keep=1"><span class="v-q">${esc(q.label || 'Unknown quality')}</span>
+       <span class="v-name muted small">${esc(v.title)}</span>
+       <span class="v-h">${h ? `<b>${swarm.fmtCount(h.seeds)}</b> seeds · ${swarm.fmtCount(h.peers)} peers` : '<span class="muted">checking…</span>'}</span>
+       <span class="v-tags">${v === best ? '<span class="chip fast">Fastest</span>' : ''}${v === item ? '<span class="muted small">this one</span>' : ''}</span></a></li>`).join('')}</ul></div>`
+  })() : ''
   const saved = inLibrary(item.id)
   const actions = `<div class="item-actions">
     ${isTorrent ? `<form method="post" action="/item/${item.id}/stop">${csrfField}<button class="ghost small">Stop &amp; clear cache</button></form>` : ''}
@@ -1155,7 +1254,7 @@ app.get('/item/:id', async (req, res) => {
     const year = (item.year || '').slice(0, 4) || (rating?.year ? String(rating.year) : '')
     const runtime = rating?.runtime ? `${rating.runtime >= 60 ? Math.floor(rating.runtime / 60) + 'h ' : ''}${rating.runtime % 60}m` : ''
     const bits = [year, runtime, ...(rating?.genres || []).slice(0, 3), rating ? '' : typeLabel(item)].filter(Boolean)
-    const small = `${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${extra}`
+    const small = `${isTorrent ? healthChip(item) : ''}${item.live ? '<span class="chip live-chip">● LIVE</span>' : ''}${item.license ? `<span class="chip">${esc(licenseLabel(item.license))}</span>` : ''}${extra}`
     return `<div class="facts">${imdbChips}<span>${bits.map(esc).join(' · ')}</span></div>${small.trim() ? `<div class="chips">${small}</div>` : ''}${item.creator ? `<p class="meta">${esc(item.creator)}</p>` : ''}`
   }
   const found = art.get(item.id)
@@ -1180,7 +1279,7 @@ app.get('/item/:id', async (req, res) => {
         <div class="btns"><a class="btn" href="/item/${item.id}">Try again</a></div>${desc}${actions}`])))
     }
     if (!ready) {
-      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${desc}${actions}`]), { refresh: 3 }))
+      return res.send(page(item.title, itemHero(item, [chips(''), `<p class="loading"><span class="spinner"></span>Finding peers and fetching the file list…</p>${desc}${actions}`]) + (versionList ? `<div class="detail-list">${versionList}</div>` : ''), { refresh: 3 }))
     }
   }
 
@@ -1214,12 +1313,14 @@ app.get('/item/:id', async (req, res) => {
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
   res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
     ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${saveBtn}</div>${desc}${imdbFix}`]) +
-    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${subsPanel(item, files, media)}${actions}</div>`))
+    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${versionList}${subsPanel(item, files, media)}${actions}</div>`))
 })
 
 app.get('/item/:id/start', async (req, res) => {
   const item = await loadItem(req, res)
   if (!item) return
+  const faster = fasterVersion(item, req)
+  if (faster) return res.redirect(`/item/${faster.id}/start`)
   if (item.origin === 'torrent' && !loaded.has(item.id)) {
     getTorrent(item).catch(() => {})
     return res.redirect(`/item/${item.id}`) // still fetching the file list
@@ -1290,7 +1391,7 @@ function whyText (why, i) {
 }
 
 function searchLibrary (q, { type, limit = 200 } = {}) {
-  const pool = [...catalog, ...listItems().filter(w => !find(w.id))]
+  const pool = [...shown(), ...listItems().filter(w => !find(w.id))]
   const run = pq => pool
     .filter(i => !type || i.type === type)
     .map(i => { const d = docFor(i); const m = finder.score(d.doc, pq, { year: d.year, type: i.type }); return m && { i, ...m } })
@@ -1311,7 +1412,7 @@ function searchLibrary (q, { type, limit = 200 } = {}) {
 function searchPeople (pq) {
   if (!pq.tokens.length || pq.tokens.join('').length < 3) return []
   const people = new Map()
-  for (const i of catalog) {
+  for (const i of shown()) {
     const a = art.get(i.id); if (!a) continue
     for (const n of [...(a.director || []), ...(a.cast || [])]) {
       const p = people.get(n) || { name: n, items: new Set() }

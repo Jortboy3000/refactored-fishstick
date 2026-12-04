@@ -544,3 +544,21 @@ main { padding-bottom: env(safe-area-inset-bottom); }
 .danger-zone { margin-top: 8px; color: var(--muted); }
 .danger-zone summary { cursor: pointer; padding: 6px 0; }
 @media (max-width: 400px) { .topbar { column-gap: 9px; } .brand { font-size: 1.1rem; } .find { padding: 4px 10px; } }
+
+/* ---------- torrent health and versions */
+.chip.seeds { display: inline-flex; align-items: center; gap: 6px; }
+.chip.seeds i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.chip.seeds.ok i { background: #f5a524; } .chip.seeds.bad i { background: var(--accent2); }
+.versions { margin: 26px 0 8px; }
+.versions h2 { font-size: 1.15rem; margin-bottom: 10px; }
+.versions ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.versions a { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto auto; gap: 4px 14px; align-items: center; padding: 10px 14px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); }
+.versions a:hover { border-color: #444; }
+.versions li.current a { border-color: rgba(255,255,255,.35); }
+.v-q { font-weight: 700; white-space: nowrap; }
+.v-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.v-h { white-space: nowrap; font-size: .9rem; }
+.chip.fast { background: rgba(70,211,105,.15); color: var(--ok); border-color: rgba(70,211,105,.35); }
+.v-tags { display: flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 92px; }
+.v-tags:empty { min-width: 0; }
+@media (max-width: 760px) { .versions a { grid-template-columns: 1fr auto; } .v-name { grid-column: 1 / -1; grid-row: 2; } .v-tags { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; } .v-tags:empty { display: none; } }

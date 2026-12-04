@@ -250,6 +250,18 @@ Go to **Add**:
   in `data/uploads/`.
 - **One torrent** (magnet link, `.torrent` URL or file) or **many at once**.
 
+## Torrents: always the fastest version
+
+- Every torrent also uses a list of big public trackers and up to 100 connections, so it finds
+  people to download from sooner and fills your connection.
+- Stream asks the trackers how many people share each torrent (**seeds**: people with the whole
+  thing; **peers**: people still downloading), every few hours. It shows on the item page.
+- Got the same film or episode more than once (1080p, 720p, x265…)? Only the one with the **most
+  seeds** shows in your library, and opening or playing any of them goes to that one. When two are
+  close, the sharper one wins (up to 1080p; 4K is 3-4× bigger, so it needs clearly more seeds).
+  The item page lists every version with its seeds, if you want a different one.
+- `EXTRA_TRACKERS=udp://…,https://…` adds trackers of your own.
+
 ## Watching, listening and reading
 
 **In the player:** Previous/Next episode buttons, a speed button (1×–2×, remembered), and
