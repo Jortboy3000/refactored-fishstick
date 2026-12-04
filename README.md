@@ -143,6 +143,20 @@ for your own files and for anything in Discover. Saved titles show up in **My Li
 as a row on the home page; ones you've finished drop off the home row. The list page has the same
 sorting and filters as the rest of the app.
 
+## People (profiles)
+
+Click the square with your initial (top right), then **Add person**. Everyone gets their own
+**My List**, **Continue watching** and "next episode", so one person's half-watched show doesn't land
+on someone else's home page. The library, subtitles, ratings and skip-intro times are shared.
+
+Once there's more than one person, each phone, tablet or browser asks **Who's watching?** the first
+time and then remembers. Tap your square at any time to switch. **Edit people** renames, recolours or
+removes someone (removing deletes only their list and progress, never the library).
+There are no passwords per person; it's for sharing at home, not for keeping secrets.
+
+The first person keeps the original `data/progress.json` and `data/watchlist.json`; others are
+stored in `data/profiles/<id>/`.
+
 ## Subtitles
 
 Open any movie or show and use **Make subtitles** in the Subtitles box, or press

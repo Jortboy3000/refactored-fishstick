@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { SOURCE, VISIBLE } from './sources.js'
 import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
@@ -59,24 +60,56 @@ const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, '
 let catalog = readJson(CATALOG, [])
 let folders = readJson(FOLDERS, [])
 const save = () => { fs.writeFileSync(CATALOG, JSON.stringify(catalog, null, 2)); autoSubsSoon(); artworkSoon() }
+// Profiles: each person gets their own My List and their own "where was I". The library,
+// subtitles, ratings and skip-intro times are shared. The first profile ("main") keeps the
+// original data/progress.json and data/watchlist.json, so nothing moves when you add people.
+const PROFILES = path.join(DATA, 'profiles.json')
+const COLORS = ['#e50914', '#f5a524', '#17c964', '#06b6d4', '#7c3aed', '#ec4899', '#64748b', '#84cc16']
+const MAX_PROFILES = 8
+let profiles = readJson(PROFILES, null)
+if (!Array.isArray(profiles) || !profiles.length) profiles = [{ id: 'main', name: 'Me', color: 0 }]
+const saveProfiles = () => fs.writeFileSync(PROFILES, JSON.stringify(profiles, null, 2))
+const profileFile = (id, what) => id === 'main' ? path.join(DATA, `${what}.json`) : path.join(DATA, 'profiles', id, `${what}.json`)
+const writeProfileFile = (id, what, data) => {
+  const f = profileFile(id, what)
+  fs.mkdirSync(path.dirname(f), { recursive: true })
+  fs.writeFileSync(f, JSON.stringify(data))
+}
+const stores = new Map() // profile id -> { id, progress, watchlist, dirty }
+function storeOf (id) {
+  let st = stores.get(id)
+  if (!st) {
+    // progress: item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
+    // watchlist: [{ id, at, title, poster, type, src, year }]
+    st = { id, progress: readJson(profileFile(id, 'progress'), {}), watchlist: readJson(profileFile(id, 'watchlist'), []), dirty: false }
+    stores.set(id, st)
+  }
+  return st
+}
+// Who's using Stream for the request being handled (set per request from the "sp" cookie)
+const who = new AsyncLocalStorage()
+const profileById = id => profiles.find(p => p.id === id)
+const meProfile = () => profileById(who.getStore()) || profiles[0]
+const me = () => storeOf(meProfile().id)
+const allStores = () => profiles.map(p => storeOf(p.id))
+const P = () => me().progress
+
 // My List: things saved to watch later. Online items keep a snapshot so the list shows without fetching.
-const WATCHLIST = path.join(DATA, 'watchlist.json')
-let watchlist = readJson(WATCHLIST, []) // [{ id, at, title, poster, type, src, year }]
-const saveWatchlist = () => { fs.writeFileSync(WATCHLIST, JSON.stringify(watchlist)); artworkSoon() }
-const onList = id => watchlist.some(w => w.id === id)
-const PROGRESS = path.join(DATA, 'progress.json')
+const saveWatchlist = (st = me()) => { writeProfileFile(st.id, 'watchlist', st.watchlist); artworkSoon() }
+const onList = id => me().watchlist.some(w => w.id === id)
 // Where each show's intro starts and ends, learned when you skip it once
 const INTROS = path.join(DATA, 'intros.json')
 const intros = readJson(INTROS, {})
 const introKey = item => showKey(item.title) || `item:${item.id}`
-let progress = readJson(PROGRESS, {}) // item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
 let progressTimer
-const saveProgress = () => {
+const saveProgress = (st = me()) => {
+  st.dirty = true
   clearTimeout(progressTimer)
   progressTimer = setTimeout(() => {
-    fs.writeFileSync(PROGRESS, JSON.stringify(progress))
-    // keep online items that have progress so "Continue" survives a restart
-    fs.writeFileSync(REMOTE, JSON.stringify([...remote.values()].filter(i => progress[i.id] && !inLibrary(i.id))))
+    for (const s of stores.values()) if (s.dirty) { s.dirty = false; writeProfileFile(s.id, 'progress', s.progress) }
+    // keep online items that someone has progress in, so "Continue" survives a restart
+    const all = allStores()
+    fs.writeFileSync(REMOTE, JSON.stringify([...remote.values()].filter(i => all.some(s => s.progress[i.id]) && !inLibrary(i.id))))
   }, 500)
 }
 const saveFolders = () => fs.writeFileSync(FOLDERS, JSON.stringify(folders, null, 2))
@@ -423,8 +456,8 @@ const PRIOR_VOTES = 3000
 const score = r => r ? (r.votes * r.rating + PRIOR_VOTES * PRIOR) / (r.votes + PRIOR_VOTES) : null
 const yearOf = (i, r) => Number(String(i.year || '').slice(0, 4)) || imdb.parseRelease(i.title).year || r?.year || null
 // How far into an item you are, for the bar on its poster (nothing once finished)
-const progressPct = i => { const p = progress[i.id]; const v = p ? filePct(p.files?.[p.idx]) : 0; return v > 0 && v < 0.95 ? v : undefined }
-const watched = i => Object.values(progress[i.id]?.files || {}).some(f => filePct(f) >= 0.95)
+const progressPct = i => { const p = P()[i.id]; const v = p ? filePct(p.files?.[p.idx]) : 0; return v > 0 && v < 0.95 ? v : undefined }
+const watched = i => Object.values(P()[i.id]?.files || {}).some(f => filePct(f) >= 0.95)
 // comparators that always put missing values last
 const desc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : y - x }
 const asc = f => (a, b) => { const x = f(a); const y = f(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : x - y }
@@ -529,6 +562,7 @@ ${bare ? '' : `<header class="topbar"><button type="button" class="app-back" ari
 <a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" title="Add">${ICON.plus}<span>Add</span></a>
 <a class="icon-btn${nav === 'phone' ? ' on' : ''}" href="/phone" title="Use on your phone">${ICON.phone}<span>Phone</span></a>
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
+${(p => `<a class="who-btn" href="/profiles" title="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}" aria-label="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}">${avatar(p)}</a>`)(meProfile())}
 </header>`}
 <main>${body}</main><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
 
@@ -657,6 +691,108 @@ app.post('/logout', checkCsrf, (req, res) => {
   res.set('Set-Cookie', 'ts_session=; Max-Age=0; Path=/').redirect('/login')
 })
 
+// ------------------------------------------------------------------ profiles
+// Each device remembers who's using it (cookie "sp"). With more than one person and no choice
+// yet, pages ask "Who's watching?" first.
+const profileCookie = req => profileById(cookie(req).sp)
+const setProfileCookie = (res, id) => res.append('Set-Cookie', `sp=${id}; SameSite=Lax; Path=/; Max-Age=31536000`)
+app.use((req, res, next) => {
+  req.profile = (profileCookie(req) || profiles[0]).id
+  who.run(req.profile, next)
+})
+// Body parsers finish outside the request's profile; this puts it back
+function inProfile (req, res, next) { who.run(req.profile, next) }
+const wantsPage = req => req.method === 'GET' && /text\/html/.test(req.headers.accept || '')
+app.use((req, res, next) => {
+  if (profiles.length < 2 || profileCookie(req) || !wantsPage(req) || /^\/(profiles|login|offline)\b/.test(req.path)) return next()
+  res.redirect(`/profiles?next=${encodeURIComponent(req.originalUrl)}`)
+})
+const safeNext = n => (typeof n === 'string' && /^\/(?![\/\\])/.test(n) && !/^\/profiles\b/.test(n) ? n : '/')
+const avatar = (p, big) => `<span class="avatar${big ? ' big' : ''}" style="--c:${COLORS[p.color % COLORS.length]}" aria-hidden="true">${esc([...p.name.trim()][0] || '?').toUpperCase()}</span>`
+function cleanName (v, except) {
+  const name = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 24)
+  if (!name) return { error: 'Type a name.' }
+  if (profiles.some(p => p.id !== except && p.name.toLowerCase() === name.toLowerCase())) return { error: `There's already someone called ${name}.` }
+  return { name }
+}
+const colorField = sel => `<fieldset class="colors"><legend>Colour</legend>${COLORS.map((c, i) =>
+  `<label class="swatch" style="--c:${c}"><input type="radio" name="color" value="${i}"${i === sel ? ' checked' : ''}><span class="sr">Colour ${i + 1}</span></label>`).join('')}</fieldset>`
+
+app.get('/profiles', (req, res) => {
+  const next = safeNext(req.query.next)
+  const edit = req.query.edit === '1'
+  const cur = profileCookie(req)
+  const tiles = profiles.map(p => edit
+    ? `<a class="who" href="/profiles/${p.id}/edit">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span><span class="muted small">Edit</span></a>`
+    : `<form method="post" action="/profiles/pick">${csrfField}<input type="hidden" name="id" value="${p.id}"><input type="hidden" name="next" value="${esc(next)}">
+       <button class="who${cur?.id === p.id ? ' on' : ''}">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span></button></form>`).join('')
+  const add = profiles.length < MAX_PROFILES ? `<a class="who add" href="/profiles/new?next=${encodeURIComponent(next)}"><span class="avatar big add" aria-hidden="true">${ICON.plus}</span><span class="who-name">Add person</span></a>` : ''
+  res.send(page('Who’s watching?', `<div class="profiles-page">
+    <h1>${edit ? 'Edit people' : 'Who’s watching?'}</h1>
+    <div class="who-grid">${tiles}${add}</div>
+    <p class="muted small">${profiles.length < 2 && !edit ? 'Add a person to give them their own My List and Continue watching. The library is shared.' : 'Everyone has their own My List and Continue watching. The library is shared.'}</p>
+    <div class="btns" style="justify-content:center">${edit ? `<a class="btn primary" href="/profiles?next=${encodeURIComponent(next)}">Done</a>` : `<a class="btn ghost" href="/profiles?edit=1&next=${encodeURIComponent(next)}">Edit people</a>`}
+    ${cur && !edit ? `<a class="btn ghost" href="${esc(next)}">Cancel</a>` : ''}</div></div>`, { bare: true, cls: 'center' }))
+})
+app.post('/profiles/pick', checkCsrf, (req, res) => {
+  const p = profileById(String(req.body.id || ''))
+  if (!p) return res.redirect('/profiles')
+  setProfileCookie(res, p.id)
+  res.redirect(safeNext(req.body.next))
+})
+
+const profileForm = ({ title, action, p = { name: '', color: profiles.length % COLORS.length }, error, next, del }) => page(title, `<div class="profiles-page narrow">
+  <h1>${title}</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
+  <form method="post" action="${action}" class="panel profile-form">${csrfField}<input type="hidden" name="next" value="${esc(next || '/')}">
+    <label>Name<input name="name" value="${esc(p.name)}" maxlength="24" autocomplete="off" autofocus required></label>
+    ${colorField(p.color)}
+    <div class="btns"><button class="primary">Save</button><a class="btn ghost" href="/profiles${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Cancel</a></div>
+  </form>${del || ''}</div>`, { bare: true, cls: 'center' })
+
+app.get('/profiles/new', (req, res) => {
+  if (profiles.length >= MAX_PROFILES) return res.redirect('/profiles')
+  res.send(profileForm({ title: 'Add a person', action: '/profiles/new', next: safeNext(req.query.next) }))
+})
+app.post('/profiles/new', checkCsrf, (req, res) => {
+  if (profiles.length >= MAX_PROFILES) return res.redirect('/profiles')
+  const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
+  const { name, error } = cleanName(req.body.name)
+  if (error) return res.status(400).send(profileForm({ title: 'Add a person', action: '/profiles/new', p: { name: String(req.body.name || ''), color }, error, next: safeNext(req.body.next) }))
+  let id; do id = crypto.randomBytes(4).toString('hex'); while (profileById(id) || id === 'main')
+  profiles.push({ id, name, color })
+  saveProfiles()
+  // the person who added them carries on as themselves; the new person picks their tile
+  if (!profileCookie(req)) setProfileCookie(res, profiles[0].id)
+  res.redirect(`/profiles?next=${encodeURIComponent(safeNext(req.body.next))}`)
+})
+app.get('/profiles/:id/edit', (req, res) => {
+  const p = profileById(req.params.id)
+  if (!p) return res.redirect('/profiles?edit=1')
+  const del = profiles.length > 1 ? `<details class="danger-zone"><summary>Remove ${esc(p.name)}</summary>
+    <form method="post" action="/profiles/${p.id}/delete" onsubmit="return confirm('Remove ${esc(p.name).replace(/'/g, '&#39;')}? Their My List and Continue watching are deleted. The library stays.')">${csrfField}
+    <p class="muted small">Deletes their My List and what they've watched. Nothing in the library is touched.</p><button class="ghost danger">Remove</button></form></details>` : ''
+  res.send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p, next: '/profiles?edit=1', del }))
+})
+app.post('/profiles/:id/edit', checkCsrf, (req, res) => {
+  const p = profileById(req.params.id)
+  if (!p) return res.redirect('/profiles?edit=1')
+  const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
+  const { name, error } = cleanName(req.body.name, p.id)
+  if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color }, error, next: '/profiles?edit=1' }))
+  Object.assign(p, { name, color })
+  saveProfiles()
+  res.redirect('/profiles?edit=1')
+})
+app.post('/profiles/:id/delete', checkCsrf, (req, res) => {
+  const p = profileById(req.params.id)
+  if (!p || profiles.length < 2) return res.redirect('/profiles?edit=1')
+  profiles = profiles.filter(x => x !== p)
+  saveProfiles()
+  stores.delete(p.id)
+  if (p.id === 'main') { writeProfileFile('main', 'progress', {}); writeProfileFile('main', 'watchlist', []) } else fs.rmSync(path.join(DATA, 'profiles', p.id), { recursive: true, force: true })
+  res.redirect('/profiles?edit=1')
+})
+
 // ------------------------------------------------------------------ library
 const filePct = p => (p && p.dur ? Math.min(p.pos / p.dur, 1) : p?.pct ?? 0)
 // File paths without waiting on a torrent (its list is remembered from the last time it loaded)
@@ -679,7 +815,7 @@ function nextItemEp (item) {
     if (o === item || showKey(o.title) !== key) continue
     const e = parseEp(o.title.replace(/ /g, '.'))
     if (!e || epCompare({ ep: e, path: '' }, { ep: cur, path: '' }) <= 0) continue
-    if (Object.values(progress[o.id]?.files || {}).some(f => filePct(f) >= 0.95)) continue
+    if (Object.values(P()[o.id]?.files || {}).some(f => filePct(f) >= 0.95)) continue
     if (!best || epCompare({ ep: e, path: '' }, { ep: best.ep, path: '' }) < 0) best = { item: o, ep: e }
   }
   if (!best) return null
@@ -699,7 +835,7 @@ function episodeAfter (item, idx, paths = knownPaths(item)) {
 // What "Continue" shows: things half-watched, and the next episode of shows you finished an episode of
 function continueItems () {
   const out = []
-  for (const [id, p] of Object.entries(progress)) {
+  for (const [id, p] of Object.entries(P())) {
     const item = find(id); const f = p.files?.[p.idx]
     if (!item || !f) continue
     const paths = knownPaths(item)
@@ -710,7 +846,7 @@ function continueItems () {
     }
     const next = episodeAfter(item, p.idx, paths)
     if (!next || next.idx == null) continue
-    const nf = progress[next.item.id]?.files?.[next.idx]
+    const nf = P()[next.item.id]?.files?.[next.idx]
     if (filePct(nf) >= 0.95) continue
     out.push({ item: next.item, p, f: nf || {}, idx: next.idx, ep: next.ep, name: next.name, next: true })
   }
@@ -733,7 +869,7 @@ app.get('/', (req, res) => {
   const type = TYPES.includes(req.query.type) ? req.query.type : ''
   if (q) return res.redirect(`/search?q=${encodeURIComponent(q)}${type ? '&type=' + type : ''}`)
 
-  if (!catalog.length && watchlist.length && !q && !type) {
+  if (!catalog.length && me().watchlist.length && !q && !type) {
     return res.send(page('Home', `<div class="rows" style="padding-top:24px">${row('My List', listItems(), '/list')}</div>
       <div class="empty-hero small"><p class="muted">Your library is empty. Saved online titles stream straight from their source.</p><div class="btns" style="justify-content:center"><a class="btn" href="/add">${ICON.plus} Add your own</a></div></div>`, { nav: 'home' }))
   }
@@ -959,7 +1095,7 @@ const playable = r => ['video', 'audio', 'pdf', 'epub', 'text'].includes(r.k) &&
 
 // Where "Play" should go: resume, play-all for albums, or the main file
 function startTarget (item, files) {
-  const p = progress[item.id]
+  const p = P()[item.id]
   if (p && files[p.idx] && filePct(p.files?.[p.idx]) < 0.95) return `/item/${item.id}/view/${p.idx}`
   if (p && files[p.idx]) {
     const n = episodeAfter(item, p.idx, files.map(f => f.path))
@@ -1049,7 +1185,7 @@ app.get('/item/:id', async (req, res) => {
   }
 
   const files = await getFiles(item)
-  const prog = progress[item.id]
+  const prog = P()[item.id]
   const rows = indexed(files).filter(r => playable(r) || (r.k === 'other' && !r.f.missing)).sort((a, b) => (a.k === 'other') - (b.k === 'other') || byPath(a, b))
   const total = files.reduce((n, f) => n + f.length, 0)
   const media = rows.filter(playable)
@@ -1093,27 +1229,28 @@ app.get('/item/:id/start', async (req, res) => {
 
 // Save where you are (shared across all your devices)
 // Save to / remove from My List
-app.post('/api/watchlist', express.json({ limit: '4kb' }), (req, res) => {
+app.post('/api/watchlist', express.json({ limit: '4kb' }), inProfile, (req, res) => {
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
   const id = String(req.body?.id || '')
   const known = find(id)
   if (!known && !/^r\.[a-z-]+\.[A-Za-z0-9_-]+$/.test(id)) return res.sendStatus(400)
   const want = typeof req.body.saved === 'boolean' ? req.body.saved : !onList(id)
-  watchlist = watchlist.filter(w => w.id !== id)
+  const st = me()
+  st.watchlist = st.watchlist.filter(w => w.id !== id)
   if (want) {
     const snap = known || req.body.snap || {}
     const str = (v, n) => String(v ?? '').slice(0, n)
-    watchlist.unshift({
+    st.watchlist.unshift({
       id, at: Date.now(), title: str(snap.title, 300) || 'Untitled', type: ['video', 'audio', 'book', 'other', 'auto'].includes(snap.type) ? snap.type : 'other',
       poster: /^(https?:\/\/|\/cover\/)/.test(snap.poster || '') ? str(snap.poster, 1000) : '', src: str(snap.src, 40), year: str(snap.year, 10)
     })
   }
-  saveWatchlist()
-  res.json({ saved: want, count: watchlist.length })
+  saveWatchlist(st)
+  res.json({ saved: want, count: st.watchlist.length })
 })
 
 // The list itself. Entries for library items use the live item, so titles and covers stay current.
-const listItems = () => watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } })
+const listItems = () => me().watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } })
 
 // ------------------------------------------------------------------ search
 // Every item as a searchable doc (see search.js), rebuilt only when the item or its info changes
@@ -1270,7 +1407,7 @@ app.get('/list', (req, res) => {
           <div class="btns" style="justify-content:center"><a class="btn primary" href="/discover">${ICON.search} Find something in Discover</a></div></div>`}</div>`, { nav: 'list', scripts: ['/static/progress.js'] }))
 })
 
-app.post('/api/progress', express.json({ limit: '4kb' }), (req, res) => {
+app.post('/api/progress', express.json({ limit: '4kb' }), inProfile, (req, res) => {
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
   const { id, idx, pos, dur, cfi, pct } = req.body || {}
   if (!find(id) || !Number.isInteger(idx) || idx < 0) return res.sendStatus(400)
@@ -1278,15 +1415,15 @@ app.post('/api/progress', express.json({ limit: '4kb' }), (req, res) => {
   if (Number.isFinite(pos) && Number.isFinite(dur) && dur > 0) { entry.pos = Math.max(0, pos); entry.dur = dur }
   if (typeof cfi === 'string' && cfi.length < 500) entry.cfi = cfi
   if (Number.isFinite(pct)) entry.pct = Math.min(Math.max(pct, 0), 1)
-  const prev = progress[id] || { files: {} }
-  progress[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } }
+  const prev = P()[id] || { files: {} }
+  P()[id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { ...prev.files[idx], ...entry } } }
   saveProgress()
   res.sendStatus(204)
 })
 
 function markOpened (item, idx) {
-  const prev = progress[item.id] || { files: {} }
-  progress[item.id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { pct: 0.01, ...prev.files[idx] } } }
+  const prev = P()[item.id] || { files: {} }
+  P()[item.id] = { idx, at: Date.now(), files: { ...prev.files, [idx]: { pct: 0.01, ...prev.files[idx] } } }
   saveProgress()
 }
 
@@ -1300,7 +1437,7 @@ app.get('/item/:id/play', async (req, res) => {
   if (!tracks.length) return res.redirect(`/item/${item.id}`)
   const cover = coverUrl(item)
   // Pick up where you left off: the last track you were on, at the same spot
-  const prog = progress[item.id]
+  const prog = P()[item.id]
   const startAt = Math.max(0, tracks.findIndex(r => r.idx === prog?.idx))
   const sp = prog?.files?.[tracks[startAt].idx]
   const startPos = sp?.dur && sp.pos / sp.dur < 0.97 ? sp.pos : 0
@@ -1348,7 +1485,7 @@ async function playCompat (item, files, idx) {
 function playInfo (item, files, idx) {
   const f = files[idx]
   const k = kind(f.name)
-  const fp = progress[item.id]?.files?.[idx] || {}
+  const fp = P()[item.id]?.files?.[idx] || {}
   const tracks = [
     ...sidecarSubs(files, idx).map(({ s, i }) => ({ src: `/subs/${item.id}/${i}`, label: path.basename(s.name) })),
     ...subs.tracks(item.id, idx).map(t => ({ src: `/gensubs/${item.id}/${t.name}`, label: t.label, lang: t.lang && t.lang !== 'und' ? t.lang : '' }))
@@ -1407,14 +1544,14 @@ app.get('/api/cast/devices', async (req, res) => {
   const list = await cast.discover({ fresh: req.query.fresh === '1' })
   res.json({ devices: list.map(d => ({ id: d.id, name: d.name, kind: d.kind, model: d.model })) })
 })
-app.post('/api/cast/add', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+app.post('/api/cast/add', express.json({ limit: '2kb' }), inProfile, castCsrf, async (req, res) => {
   try {
     const d = await cast.addManual(req.body?.addr)
     fs.writeFileSync(CAST_FILE, JSON.stringify({ manual: cast.manualList() }))
     res.json({ device: { id: d.id, name: d.name, kind: d.kind, model: d.model } })
   } catch (err) { res.status(400).json({ error: err.message }) }
 })
-app.post('/api/cast/play', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+app.post('/api/cast/play', express.json({ limit: '2kb' }), inProfile, castCsrf, async (req, res) => {
   const { device, id } = req.body || {}
   const idx = Number(req.body?.idx)
   const item = find(id)
@@ -1440,7 +1577,7 @@ app.post('/api/cast/play', express.json({ limit: '2kb' }), castCsrf, async (req,
       subtitle: item.title,
       image: cover ? (cover.startsWith('/') ? base + cover : cover) : '',
       subtitles: info.tracks.map(t => ({ url: base + t.src, label: t.label, lang: t.lang })),
-      duration: progress[item.id]?.files?.[idx]?.dur || 0,
+      duration: P()[item.id]?.files?.[idx]?.dur || 0,
       at: Number(req.body?.at) || 0
     })
     res.json(await cast.status(device))
@@ -1448,10 +1585,10 @@ app.post('/api/cast/play', express.json({ limit: '2kb' }), castCsrf, async (req,
     res.status(502).json({ error: err.message || 'Couldn’t reach the TV' })
   }
 })
-app.post('/api/cast/control', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+app.post('/api/cast/control', express.json({ limit: '2kb' }), inProfile, castCsrf, async (req, res) => {
   try { res.json(await cast.control(req.body?.device, req.body?.action, req.body?.value)) } catch (err) { res.status(502).json({ error: err.message }) }
 })
-app.post('/api/cast/stop', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+app.post('/api/cast/stop', express.json({ limit: '2kb' }), inProfile, castCsrf, async (req, res) => {
   const st = await cast.status(req.body?.device).catch(() => ({}))
   await cast.stop(req.body?.device).catch(() => {})
   res.json(st)
@@ -1502,7 +1639,7 @@ app.get('/api/play/:id/:idx', async (req, res) => {
 })
 
 // "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
-app.post('/api/intro', express.json({ limit: '1kb' }), (req, res) => {
+app.post('/api/intro', express.json({ limit: '1kb' }), inProfile, (req, res) => {
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
   const item = find(req.body?.id)
   const from = Number(req.body?.from); const to = Number(req.body?.to)
@@ -1522,7 +1659,7 @@ app.get('/item/:id/view/:idx', async (req, res) => {
   if (!f) return res.redirect(`/item/${item.id}`)
   const src = `/stream/${item.id}/${idx}`
   const k = kind(f.name)
-  const fp = progress[item.id]?.files?.[idx] || {}
+  const fp = P()[item.id]?.files?.[idx] || {}
   const name = niceName(f.name)
   const bar = (extra, heading = name) => `<div class="player-bar"><a class="back" id="back-link" href="/item/${item.id}">${ICON.back}<span id="back-title">${esc(item.title)}</span></a>
     <div class="player-title" id="player-title">${esc(heading)}</div>${extra || '<span></span>'}</div>`
@@ -1713,9 +1850,11 @@ app.post('/item/:id/delete', checkCsrf, async (req, res) => {
     if (item.origin === 'upload' && path.dirname(item.dir) === UPLOADS) fs.rmSync(item.dir, { recursive: true, force: true })
     catalog = catalog.filter(i => i.id !== item.id)
     subs.removeItem(item.id)
-    if (item.origin !== 'remote') { watchlist = watchlist.filter(w => w.id !== item.id); saveWatchlist() }
-    delete progress[item.id]
-    save(); saveProgress()
+    for (const st of allStores()) {
+      if (item.origin !== 'remote' && st.watchlist.some(w => w.id === item.id)) { st.watchlist = st.watchlist.filter(w => w.id !== item.id); saveWatchlist(st) }
+      if (st.progress[item.id]) { delete st.progress[item.id]; saveProgress(st) }
+    }
+    save()
   }
   res.redirect('/')
 })
@@ -1959,7 +2098,7 @@ app.post('/subs/auto', checkCsrf, (req, res) => {
 
 // ------------------------------------------------------------------ artwork
 art.init(DATA, async id => {
-  const w = watchlist.find(x => x.id === id)
+  const w = allStores().map(st => st.watchlist.find(x => x.id === id)).find(Boolean)
   const item = find(id) || (w && { ...w, origin: 'remote' })
   if (!item || item.live) return null
   const local = item.origin === 'folder' || item.origin === 'upload'
@@ -1980,7 +2119,7 @@ art.init(DATA, async id => {
   return null
 })
 var artTimer
-function artworkSoon () { clearTimeout(artTimer); artTimer = setTimeout(() => { const ids = [...catalog.map(i => i.id), ...watchlist.map(w => w.id)]; art.request(ids); art.fillCredits(ids) }, 4000) }
+function artworkSoon () { clearTimeout(artTimer); artTimer = setTimeout(() => { const ids = [...catalog.map(i => i.id), ...allStores().flatMap(st => st.watchlist.map(w => w.id))]; art.request(ids); art.fillCredits(ids) }, 4000) }
 artworkSoon()
 
 // ------------------------------------------------------------------ phone
