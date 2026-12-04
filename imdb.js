@@ -11,6 +11,7 @@ import { Readable } from 'node:stream'
 const BASE = 'https://datasets.imdbws.com'
 const MIN_VOTES = 100 // skips the long tail of tiny titles: keeps the index small and matches cleaner
 const MAX_AGE = 7 * 24 * 3600_000
+const VERSION = 2 // 2: adult titles kept (marked), so they can be shown to people who want them
 const TYPES = { movie: 'Movie', tvMovie: 'TV movie', tvSeries: 'TV series', tvMiniSeries: 'Mini-series', short: 'Short', tvSpecial: 'TV special', video: 'Video', tvShort: 'Short' }
 
 let index = null // normalised title -> [record]
@@ -41,7 +42,11 @@ export function parseRelease (name) {
   return { title: s, year }
 }
 
-const rec = a => ({ id: a[0], year: a[1], rating: a[2], votes: a[3], type: TYPES[a[4]] || a[4], runtime: a[5], genres: a[6] ? a[6].split(',') : [], title: a[7] })
+const rec = a => {
+  const genres = a[6] ? a[6].split(',') : []
+  if (a[9] && !genres.includes('Adult')) genres.push('Adult')
+  return { id: a[0], year: a[1], rating: a[2], votes: a[3], type: TYPES[a[4]] || a[4], runtime: a[5], genres, title: a[7], adult: !!a[9] }
+}
 
 function setIndex (data) {
   index = new Map()
@@ -53,7 +58,7 @@ function setIndex (data) {
       if (list) list.push(a); else index.set(key, [a])
     }
   }
-  builtAt = data.builtAt
+  builtAt = data.v === VERSION ? data.builtAt : 0 // older index: rebuild it soon
   state = 'ready'
 }
 
@@ -77,11 +82,11 @@ async function build () {
   const titles = []
   await tsv('title.basics', ([id, type, primary, original, adult, start, , runtime, genres]) => {
     const r = ratings.get(id)
-    if (!r || adult === '1' || !TYPES[type]) return
+    if (!r || !TYPES[type]) return
     const n = v => (v === '\\N' ? null : v)
-    titles.push([id, Number(n(start)) || null, r[0], r[1], type, Number(n(runtime)) || null, n(genres) || '', primary, original !== primary ? original : ''])
+    titles.push([id, Number(n(start)) || null, r[0], r[1], type, Number(n(runtime)) || null, n(genres) || '', primary, original !== primary ? original : '', adult === '1' ? 1 : 0])
   })
-  const data = { builtAt: Date.now(), titles }
+  const data = { v: VERSION, builtAt: Date.now(), titles }
   fs.writeFileSync(file + '.tmp', JSON.stringify(data))
   fs.renameSync(file + '.tmp', file)
   setIndex(data)
@@ -114,8 +119,9 @@ export const status = () => ({ state, builtAt, count: byId?.size || 0, error: la
 // Best match for a title. With a year: the most-voted title within a year of it.
 // Without one: only a clear winner (popular, and far more votes than anything else with that name).
 function match (title, year) {
-  const list = index?.get(norm(title))
+  let list = index?.get(norm(title))
   if (!list) return null
+  if (list.some(a => !a[9])) list = list.filter(a => !a[9]) // a same-named adult title never wins over an ordinary one
   if (year) {
     const near = list.filter(a => a[1] && Math.abs(a[1] - year) <= 1)
     return near.sort((a, b) => b[3] - a[3])[0] || null

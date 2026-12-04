@@ -122,6 +122,23 @@ library** to keep them on your shelves. No accounts or API keys are needed.
 The Internet Archive lets anyone upload, so a few items there may not be
 properly licensed. Each item page links to its source page.
 
+## Genres
+
+**Discover → Genres** (or the genre buttons on Discover and on Movies & TV) has a page for every IMDb
+genre: Documentaries, Action, Adventure, Animation, Biography, Comedy, Crime, Drama, Family & kids,
+Fantasy, Film noir, History, Horror, Music, Musicals, Mystery, Romance, Sci-fi, Sport, Thriller, War,
+Westerns, News, and Adult. Each shows what's in your library, then free films online (Internet Archive,
+plus PeerTube and NASA where they fit), best rated first when IMDb knows the title, with the usual
+filters and a search box just for that genre. Discover also has a **Documentaries** row near the top.
+
+### Adult titles
+
+Adult titles are **off for everyone by default**. Switch them on for a person under **People → Edit →
+Show adult titles**. For people with it off, adult titles are hidden everywhere: Home, Movies & TV,
+Discover, search and the genre pages, and the Adult genre isn't offered. A title counts as adult when
+IMDb marks it adult, when the online source tags it that way, or when you press **Mark as adult** on its
+page (handy for your own files IMDb doesn't know). **Not adult** undoes a wrong guess.
+
 ## Search
 
 The search box at the top searches everything at once. Suggestions appear as you type (press

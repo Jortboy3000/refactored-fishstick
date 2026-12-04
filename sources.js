@@ -28,21 +28,25 @@ const safeName = s => String(s || 'file').replace(/[\\/:*?"<>|\0]+/g, ' ').repla
 const IA = 'https://archive.org'
 const iaCover = id => `${IA}/services/img/${encodeURIComponent(id)}`
 
+// Marks adult material, so it's only shown to people who chose to see it
+export const ADULT_WORDS = /\b(porn\w*|xxx|softcore|hard ?core sex|erotica|erotic|eroticism|nudity|nude|nudes|nudist|naturist|nsfw|stag films?|sexploitation|smut|playboy|penthouse|hentai|fetish|bdsm|adult films?|adult movies?|x-rated)\b/i
 const RIP_RE = /\b(dvd ?rip|br ?rip|web ?rip|web-?dl|hd ?rip|bluray|x26[45]|h\.?26[45]|xvid|hevc|720p|1080p|2160p|hdtv|camrip|hdcam|yify|rarbg)\b/i
 
-function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc', pool = LIMIT }) {
+function iaSource ({ key, name, blurb, type, filter, sort = 'downloads desc', pool = LIMIT, alwaysSort = false }) {
   return {
     key, name, blurb, type,
     async search (q) {
       const query = q ? `(${q}) AND ${filter}` : filter
       const url = `${IA}/advancedsearch.php?q=${encodeURIComponent(query + ' AND NOT mediatype:collection')}` +
-        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&rows=' + (q ? Math.max(LIMIT, pool / 2) : pool) + '&output=json' +
-        (q ? '' : `&sort[]=${encodeURIComponent(sort)}`)
+        '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=subject&rows=' + (q ? Math.max(LIMIT, pool / 2) : pool) + '&output=json' +
+        (q && !alwaysSort ? '' : `&sort[]=${encodeURIComponent(sort)}`)
       const d = await getJson(url)
       // Skip re-uploads of commercial releases (they get taken down and aren't what these shelves are for)
       return d.response.docs.filter(x => !RIP_RE.test(`${first(x.title)} ${x.identifier}`)).map(x => ({
         src: key, rid: x.identifier, title: strip(first(x.title)) || x.identifier, type,
-        poster: iaCover(x.identifier), sub: [x.year, strip(first(x.creator))].filter(Boolean).join(' · ')
+        poster: iaCover(x.identifier), sub: [x.year, strip(first(x.creator))].filter(Boolean).join(' · '),
+        // uploads nobody checks: "sex" in the name or tags is enough to keep it to people who chose adult titles
+        ...((t => ADULT_WORDS.test(t) || /\bsex\w*/i.test(t))(`${first(x.title)} ${[].concat(x.subject || []).join(' ')}`) ? { adult: true } : {})
       }))
     },
     details: id => iaDetails(id, type)
@@ -124,9 +128,9 @@ const iaGutenberg = iaSource({ key: 'ia-gutenberg', name: 'Gutenberg (Archive co
 // ------------------------------------------------------------------ PeerTube (every instance, via SepiaSearch)
 const peertube = {
   key: 'peertube', name: 'PeerTube', blurb: 'Videos from hundreds of independent PeerTube servers', type: 'video',
-  async search (q) {
+  async search (q, categories = []) {
     const d = await getJson(`https://sepiasearch.org/api/v1/search/videos?count=${LIMIT}&nsfw=false&isLive=false` +
-      (q ? '&search=' + encodeURIComponent(q) : '&sort=-views'))
+      categories.map(c => '&categoryOneOf=' + c).join('') + (q ? '&search=' + encodeURIComponent(q) : '&sort=-views'))
     return d.data.map(v => ({
       src: 'peertube', rid: `${v.account.host}~${v.uuid}`, title: v.name, type: 'video',
       poster: v.thumbnailUrl || v.previewUrl || '', sub: [v.channel?.displayName, v.account.host].filter(Boolean).join(' · ')
@@ -461,3 +465,61 @@ export const SOURCES = [
 ]
 export const SOURCE = Object.fromEntries(SOURCES.map(s => [s.key, s]))
 export const VISIBLE = SOURCES.filter(s => s.key !== 'ia-gutenberg')
+
+// ------------------------------------------------------------------ genres
+// IMDb's genre names. Each is searched on the Internet Archive by subject tags and collections, plus
+// PeerTube categories and a few sources that fit (NASA for documentaries). Adult is only offered
+// to people who switched it on; every other genre leaves adult material out.
+const NOT_ADULT = ' AND NOT subject:(porn OR pornography OR erotica OR erotic OR softcore OR sexploitation OR nudity OR nude OR xxx OR "adult film" OR burlesque OR striptease)'
+export const GENRES = [
+  { key: 'Documentary', label: 'Documentaries', blurb: 'Real stories: history, science, nature, space and people', ia: 'subject:(documentary OR documentaries) OR collection:(documentaries)', pt: [13, 15], more: ['nasa'] },
+  { key: 'Action', ia: 'subject:(action)' },
+  { key: 'Adventure', ia: 'subject:(adventure OR swashbuckler)' },
+  { key: 'Animation', ia: 'subject:(animation OR animated OR cartoon OR cartoons OR anime) OR collection:(classic_cartoons)' },
+  { key: 'Biography', ia: 'subject:(biography OR biographical OR biopic)' },
+  { key: 'Comedy', ia: 'subject:(comedy OR comedies OR slapstick) OR collection:(comedy_films)', pt: [9] },
+  { key: 'Crime', ia: 'subject:(crime OR gangster OR gangsters OR detective)' },
+  { key: 'Drama', ia: 'subject:(drama)' },
+  { key: 'Family', label: 'Family & kids', ia: 'subject:("family film" OR "family films" OR "children\'s film" OR "children\'s films" OR "family movie" OR "kids movie")', pt: [17] },
+  { key: 'Fantasy', ia: 'subject:(fantasy OR fairy tale)' },
+  { key: 'Film-Noir', label: 'Film noir', ia: 'subject:("film noir" OR noir) OR collection:(film_noir)' },
+  { key: 'History', ia: 'subject:(history OR historical)' },
+  { key: 'Horror', ia: 'subject:(horror) OR collection:(sci-fi_horror)' },
+  { key: 'Music', ia: 'subject:(concert OR concerts OR "music video" OR "music documentary")', pt: [1] },
+  { key: 'Musical', label: 'Musicals', ia: 'subject:(musical OR musicals)' },
+  { key: 'Mystery', ia: 'subject:(mystery OR whodunit)' },
+  { key: 'Romance', ia: 'subject:(romance OR romantic)' },
+  { key: 'Sci-Fi', label: 'Sci-fi', ia: 'subject:("science fiction" OR sci-fi OR scifi)' },
+  { key: 'Sport', ia: 'subject:(sport OR sports)', pt: [5] },
+  { key: 'Thriller', ia: 'subject:(thriller OR suspense)' },
+  { key: 'War', ia: 'subject:(war OR "world war" OR wwii)' },
+  { key: 'Western', label: 'Westerns', ia: 'subject:(western OR westerns OR cowboy)' },
+  { key: 'News', ia: 'collection:(newsandpublicaffairs) OR subject:(newsreel OR newsreels OR news)', pt: [11] },
+  { key: 'Adult', blurb: 'Vintage adult films, erotica and burlesque from the Internet Archive', adult: true, ia: 'subject:(erotica OR erotic OR softcore OR sexploitation OR "stag film" OR "stag films" OR "adult film" OR burlesque OR striptease OR pinup)' }
+].map(g => ({ label: g.key, blurb: '', ...g }))
+// Clips that aren't the thing itself
+const NOT_A_FILM = /\b(trailers?|teasers?|sample \d*|samples|gameplay|let'?s play|bloopers?|promo|tv spots?)\b|^sample\b/i
+export const GENRE = Object.fromEntries(GENRES.map(g => [g.key, g]))
+
+// A source-like object for one genre (search(q) -> results), so it's cached like the others
+const genreSources = new Map()
+export function genreSource (g) {
+  if (genreSources.has(g.key)) return genreSources.get(g.key)
+  const ia = iaSource({ key: 'ia-films', name: g.label, blurb: '', type: 'video', filter: `mediatype:movies AND (${g.ia})${g.adult ? '' : NOT_ADULT}`, pool: 200, alwaysSort: true })
+  const src = {
+    key: 'genre-' + g.key, name: g.label, blurb: g.blurb, type: 'video', genre: g.key,
+    async search (q) {
+      const jobs = [ia.search(q)]
+      if (g.pt && !g.adult) jobs.push(peertube.search(q, g.pt))
+      for (const k of g.more || []) if (SOURCE[k]) jobs.push(SOURCE[k].search(q))
+      const got = await Promise.allSettled(jobs)
+      if (got.every(r => r.status === 'rejected')) throw got[0].reason
+      const seen = new Set()
+      return got.flatMap(r => r.status === 'fulfilled' ? r.value : [])
+        .filter(x => !seen.has(x.src + '|' + x.rid) && seen.add(x.src + '|' + x.rid) && !NOT_A_FILM.test(x.title))
+        .map(x => g.adult ? { ...x, adult: true } : x)
+    }
+  }
+  genreSources.set(g.key, src)
+  return src
+}

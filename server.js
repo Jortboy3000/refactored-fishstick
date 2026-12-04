@@ -13,7 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { SOURCE, VISIBLE } from './sources.js'
+import { SOURCE, VISIBLE, GENRES, GENRE, genreSource, ADULT_WORDS } from './sources.js'
 import * as imdb from './imdb.js'
 import * as subs from './subtitles.js'
 import * as art from './artwork.js'
@@ -99,6 +99,9 @@ function storeOf (id) {
 const who = new AsyncLocalStorage()
 const profileById = id => profiles.find(p => p.id === id)
 const meProfile = () => profileById(who.getStore()) || profiles[0]
+// Adult titles: only for people who switched them on. Marked by IMDb, by the source, by hand, or by name.
+const adultOk = () => meProfile()?.adult === true
+const isAdult = (i, x) => i.adult === true || x?.adult === true || (i.adult !== false && !!(ratingFor(i)?.adult || ADULT_WORDS.test(i.title || '')))
 const me = () => storeOf(meProfile().id)
 const allStores = () => profiles.map(p => storeOf(p.id))
 const P = () => me().progress
@@ -222,7 +225,8 @@ const started = id => allStores().some(st => st.progress[id])
 // The library as shown: slower duplicate versions left out (unless someone has started one)
 function shown () {
   const groups = versionGroups()
-  return catalog.filter(i => i.origin !== 'torrent' || started(i.id) || bestOf(i, groups) === i)
+  const adult = adultOk()
+  return catalog.filter(i => (i.origin !== 'torrent' || started(i.id) || bestOf(i, groups) === i) && (adult || !isAdult(i)))
 }
 // Go to the faster version instead, when it's clearly faster and this one isn't started
 function fasterVersion (item, req) {
@@ -591,6 +595,7 @@ const SORTS = {
 // Rank and filter a list. Options come from the query string; `rated` says whether IMDb filters apply.
 function rankItems (raw, query, { sorts, defaultSort, toItem = x => x, rated = true, dedupe = false, library = false, ratedOnly = false }) {
   let list = raw.map((x, n) => { const i = toItem(x); const r = rated ? ratingFor(i) : null; return { x, i, r, s: score(r), y: yearOf(i, r), n } })
+  if (!adultOk()) list = list.filter(e => !isAdult(e.i, e.x))
   const anyRated = list.some(e => e.r)
   const genres = [...new Set(list.flatMap(e => e.r?.genres || []))].sort()
   const decades = [...new Set(list.map(e => e.y && Math.floor(e.y / 10) * 10).filter(Boolean))].sort((a, b) => b - a)
@@ -862,6 +867,7 @@ const profileForm = ({ title, action, p = { name: '', color: profiles.length % C
   <form method="post" action="${action}" class="panel profile-form">${csrfField}<input type="hidden" name="next" value="${esc(next || '/')}">
     <label>Name<input name="name" value="${esc(p.name)}" maxlength="24" autocomplete="off" autofocus required></label>
     ${colorField(p.color)}
+    <label class="check adult-check"><input type="checkbox" name="adult" value="1"${p.adult ? ' checked' : ''}> Show adult titles <span class="muted small">Off by default. When it’s off, adult films and the Adult genre are hidden for this person.</span></label>
     <div class="btns"><button class="primary">Save</button><a class="btn ghost" href="/profiles${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Cancel</a></div>
   </form>${del || ''}</div>`, { bare: true, cls: 'center' })
 
@@ -873,9 +879,9 @@ app.post('/profiles/new', checkCsrf, (req, res) => {
   if (profiles.length >= MAX_PROFILES) return res.redirect('/profiles')
   const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
   const { name, error } = cleanName(req.body.name)
-  if (error) return res.status(400).send(profileForm({ title: 'Add a person', action: '/profiles/new', p: { name: String(req.body.name || ''), color }, error, next: safeNext(req.body.next) }))
+  if (error) return res.status(400).send(profileForm({ title: 'Add a person', action: '/profiles/new', p: { name: String(req.body.name || ''), color, adult: req.body.adult === '1' }, error, next: safeNext(req.body.next) }))
   let id; do id = crypto.randomBytes(4).toString('hex'); while (profileById(id) || id === 'main')
-  profiles.push({ id, name, color })
+  profiles.push({ id, name, color, ...(req.body.adult === '1' ? { adult: true } : {}) })
   saveProfiles()
   // the person who added them carries on as themselves; the new person picks their tile
   if (!profileCookie(req)) setProfileCookie(res, profiles[0].id)
@@ -894,8 +900,9 @@ app.post('/profiles/:id/edit', checkCsrf, (req, res) => {
   if (!p) return res.redirect('/profiles?edit=1')
   const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
   const { name, error } = cleanName(req.body.name, p.id)
-  if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color }, error, next: '/profiles?edit=1' }))
+  if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color, adult: req.body.adult === '1' }, error, next: '/profiles?edit=1' }))
   Object.assign(p, { name, color })
+  if (req.body.adult === '1') p.adult = true; else delete p.adult
   saveProfiles()
   res.redirect('/profiles?edit=1')
 })
@@ -1006,7 +1013,7 @@ app.get('/', (req, res) => {
     const items = rk.list.map(e => e.i)
     const hidden = Object.fromEntries([['type', type], ['q', q]].filter(([, v]) => v))
     const heading = q ? `Results for “${esc(q)}”` : esc(TYPE_LABEL[type])
-    return res.send(page(q ? 'Search' : TYPE_LABEL[type], `<div class="browse"><h1>${heading}</h1><p class="muted">${matches.length} item${matches.length === 1 ? '' : 's'} in your library${q ? ` · <a class="link" href="/discover?q=${encodeURIComponent(q)}">Search online sources too →</a>` : ''}</p>
+    return res.send(page(q ? 'Search' : TYPE_LABEL[type], `<div class="browse"><h1>${heading}</h1>${type === 'video' && !q ? genreChips(null) : ''}<p class="muted">${matches.length} item${matches.length === 1 ? '' : 's'} in your library${q ? ` · <a class="link" href="/discover?q=${encodeURIComponent(q)}">Search online sources too →</a>` : ''}</p>
       ${matches.length > 1 ? filterBar('/', hidden, rk) : ''}
       ${items.length ? `<div class="grid">${items.slice(0, 1000).map(i => card(i, { square: allSquare(items) })).join('')}</div>` : `<p class="empty">${matches.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`}
       ${items.length > 1000 ? '<p class="muted">Showing the first 1000. Search or filter to narrow it down.</p>' : ''}</div>`, { nav: type || '' }))
@@ -1286,6 +1293,7 @@ app.get('/item/:id', async (req, res) => {
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
     ${P()[item.id] && !P()[item.id].hidden && continueItems().some(c => c.item.id === item.id) ? `<form method="post" action="/item/${item.id}/continue">${csrfField}<button class="ghost small">Remove from Continue</button></form>` : ''}
     ${P()[item.id] ? `<form method="post" action="/item/${item.id}/continue" onsubmit="return confirm('Forget where you are in this? It starts from the beginning next time.')">${csrfField}<input type="hidden" name="forget" value="1"><button class="ghost small">Forget my place</button></form>` : ''}
+    ${saved && (item.type === 'video' || item.type === 'auto') ? (isAdult(item) ? (adultOk() ? `<form method="post" action="/item/${item.id}/adult">${csrfField}<input type="hidden" name="adult" value="0"><button class="ghost small">Not adult</button></form>` : '') : `<form method="post" action="/item/${item.id}/adult">${csrfField}<input type="hidden" name="adult" value="1"><button class="ghost small" title="Hide it from people who don’t see adult titles">Mark as adult</button></form>`) : ''}
     ${item.origin === 'folder' ? '<span class="muted small">Removing only takes it out of the library. Your files are not touched.</span>' : ''}</div>`
   // One line of the facts people look for first; the less useful bits go by the file list
   const chips = extra => {
@@ -2382,7 +2390,7 @@ async function fetchSource (src, q, key, ttl) {
   return entry
 }
 
-const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0] })
+const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0], ...(r.adult ? { adult: true } : {}) })
 const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square })
 const rateable = s => s.type === 'video' && !NO_IMDB.has(s.key)
 const FILM_SOURCES = () => VISIBLE.filter(rateable)
@@ -2405,7 +2413,7 @@ app.get('/discover', async (req, res) => {
   const head = `<div class="discover-head"><h1>Discover</h1>
     <p class="muted">Free films, TV, music, radio, podcasts, audiobooks and books from open online libraries. Play anything instantly or add it to your library.</p>
     <form class="discover-search" action="/discover" method="get">${one || best ? `<input type="hidden" name="src" value="${best ? 'best' : one.key}">` : ''}
-      ${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${one ? esc(one.name) : 'everything'}…" aria-label="Search online sources"><button class="primary">Search</button></form>${chips}</div>`
+      ${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${one ? esc(one.name) : 'everything'}…" aria-label="Search online sources"><button class="primary">Search</button></form>${chips}${q ? '' : genreChips(null)}</div>`
 
   if (one || best) {
     const src = best ? { key: 'best', name: 'Top rated', blurb: 'The best-rated films and shows from every free film source, by IMDb rating', type: 'video' } : one
@@ -2421,6 +2429,7 @@ app.get('/discover', async (req, res) => {
   }
 
   // All sources at once, one row each
+  const docs = q ? null : searchSource(genreSource(GENRE.Documentary), '') // a row of documentaries near the top
   const all = await Promise.all(VISIBLE.map(async s => ({ s, r: await searchSource(s, q) })))
   const rows = all.map(({ s, r }) => {
     const more = `/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}`
@@ -2436,8 +2445,72 @@ app.get('/discover', async (req, res) => {
     .filter(e => e.r.votes >= 500).slice(0, 16)
   const topRow = top.length >= 4 ? `<section class="shelf"><div class="shelf-head"><h2>★ Top rated free films</h2><span class="muted small">Best IMDb ratings across every free film source</span><a href="/discover?src=best${q ? '&q=' + encodeURIComponent(q) : ''}">See all</a></div>
       <div class="rail">${top.map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
-  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}</div>`, { nav: 'discover' }))
+  const docR = docs ? await docs : null
+  const docList = docR && !docR.error ? rankItems(docR.results, {}, { sorts: ['best'], defaultSort: 'best', toItem: asItem, dedupe: true }).list : []
+  const docRow = docList.length >= 4 ? `<section class="shelf"><div class="shelf-head"><h2>Documentaries</h2><span class="muted small">${esc(GENRE.Documentary.blurb)}</span><a href="${genreLink(GENRE.Documentary)}">See all</a></div>
+      <div class="rail">${docList.slice(0, 16).map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
+  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${docRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}</div>`, { nav: 'discover' }))
 })
+// ------------------------------------------------------------------ genres
+// IMDb genres, from Documentaries to Adult, across your library and the free online sources.
+// Adult titles only show for people who switched on "Show adult titles" in their profile.
+const genresFor = () => GENRES.filter(g => !g.adult || adultOk())
+const genreLink = g => `/genres/${encodeURIComponent(g.key)}`
+const inGenre = (i, g) => g.adult ? isAdult(i) : !!ratingFor(i)?.genres?.includes(g.key)
+const genreChips = (cur, label = 'Genres') => `<div class="genre-chips"><span class="muted small">${label}</span>${genresFor().map(g =>
+  `<a class="tab${cur === g ? ' on' : ''}" href="${genreLink(g)}">${esc(g.label)}</a>`).join('')}<a class="tab ghost-tab" href="/genres">All genres</a></div>`
+
+app.get('/genres', (req, res) => {
+  const lib = shown()
+  const tiles = genresFor().map(g => {
+    const mine = lib.filter(i => inGenre(i, g))
+    const cover = mine.map(coverUrl).find(Boolean)
+    return `<a class="genre-tile${g.key === 'Documentary' ? ' big' : ''}" href="${genreLink(g)}" style="--h:${hue(g.key)}">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ''}
+      <span class="g-name">${esc(g.label)}</span><span class="g-sub">${mine.length ? `${mine.length} in your library` : g.blurb ? esc(g.blurb) : 'Free online'}</span></a>`
+  }).join('')
+  res.send(page('Genres', `<div class="browse"><h1>Genres</h1>
+    <p class="muted">Films and shows by genre, from your library and free online sources.${adultOk() ? '' : ' Adult titles are hidden for you; switch them on under <a class="link" href="/profiles?edit=1">People</a> if you want them.'}</p>
+    <div class="genre-grid">${tiles}</div></div>`, { nav: 'discover' }))
+})
+
+app.get('/genres/:key', async (req, res) => {
+  const g = GENRE[req.params.key]
+  if (!g) return res.redirect('/genres')
+  if (g.adult && !adultOk()) {
+    return res.status(403).send(page('Adult', `<div class="empty-hero small"><h1>Adult titles are off for ${esc(meProfile().name)}</h1>
+      <p class="muted">Switch on <b>Show adult titles</b> for this person under People, then come back.</p>
+      <div class="btns" style="justify-content:center"><a class="btn primary" href="/profiles/${meProfile().id}/edit">Edit ${esc(meProfile().name)}</a><a class="btn" href="/genres">All genres</a></div></div>`, { nav: 'discover' }))
+  }
+  const q = String(req.query.q || '').trim().slice(0, 200)
+  const mine = rankItems(shown().filter(i => (i.type === 'video' || i.type === 'auto') && inGenre(i, g)), {}, { sorts: ['best'], defaultSort: 'best' }).list.map(e => e.i)
+  const r = await searchSource(genreSource(g), q)
+  // Online results the Archive tags with this genre; when IMDb knows the title, it has to agree
+  const fits = r.results.filter(x => { const rt = ratingFor(asItem(x)); return g.adult || !rt || rt.genres.includes(g.key) })
+  const rk = rankItems(fits, req.query, { sorts: VIDEO_SORTS_DISC.filter(k => k !== 'source'), defaultSort: 'best', toItem: asItem, dedupe: true })
+  const hidden = Object.fromEntries([['q', q]].filter(([, v]) => v))
+  const mineRow = mine.length ? `<section class="shelf flush"><div class="shelf-head"><h2>In your library</h2>${mine.length > 12 ? `<a href="/?type=video&genre=${encodeURIComponent(g.key)}">See all ${mine.length}</a>` : ''}</div>
+    <div class="rail">${mine.slice(0, 30).map(i => card(i, { pct: progressPct(i) })).join('')}</div></section>` : ''
+  res.send(page(g.label, `<div class="discover-head"><p class="kicker">Genre</p><h1>${esc(g.label)}</h1>${g.blurb ? `<p class="muted">${esc(g.blurb)}</p>` : ''}
+    <form class="discover-search" action="${genreLink(g)}" method="get">${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${esc(g.label.toLowerCase())}…" aria-label="Search ${esc(g.label)}"><button class="primary">Search</button></form>
+    ${genreChips(g, '')}</div>
+    <div class="browse genre-page">${mineRow}
+      <h2>Free online${q ? ` · “${esc(q)}”` : ''}</h2><p class="muted small">From the Internet Archive${g.pt && !g.adult ? ', PeerTube' : ''}${g.more?.length ? ', NASA' : ''}. Best rated first when IMDb knows the title.</p>
+      ${r.error ? `<p class="error">Couldn’t reach the online sources: ${esc(r.error)}</p>` : fits.length
+        ? `${filterBar(genreLink(g), hidden, rk)}${rk.list.length ? `<div class="grid">${rk.list.map(e => discoverCard(e.x, false)).join('')}</div>` : '<p class="empty">Nothing matches these filters.</p>'}`
+        : '<p class="empty">Nothing found.</p>'}</div>`, { nav: 'discover' }))
+})
+
+// Mark a title in your library as adult (or not), when IMDb doesn't know it
+app.post('/item/:id/adult', checkCsrf, inProfile, (req, res) => {
+  const item = catalog.find(i => i.id === req.params.id)
+  if (item) {
+    if (req.body.adult === '1') item.adult = true
+    else if (adultOk()) item.adult = false // only someone who can see adult titles can say one isn't
+    save()
+  }
+  res.redirect(`/item/${encodeURIComponent(req.params.id)}`)
+})
+
 // Keep the Discover front page ready, so it opens instantly
 function warmDiscover () { for (const s of VISIBLE) searchSource(s, '').catch(() => {}) }
 setTimeout(warmDiscover, 5000)
