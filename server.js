@@ -1399,19 +1399,19 @@ app.get('/status', (req, res) => {
   })
   const count = t => catalog.filter(i => i.type === t).length
   res.send(page('Status', `<div class="narrow-page"><h1>Status</h1>
-    <div class="tiles"><div class="tile"><b>↓ ${fmtBytes(client.downloadSpeed)}/s</b><span>Download</span></div>
+    <div class="tiles" data-live="tiles"><div class="tile"><b>↓ ${fmtBytes(client.downloadSpeed)}/s</b><span>Download</span></div>
     <div class="tile"><b>↑ ${fmtBytes(client.uploadSpeed)}/s</b><span>Upload</span></div>
     <div class="tile"><b>${active.size}</b><span>Active torrents</span></div>
     <div class="tile"><b>${catalog.length}</b><span>In library</span></div></div>
-    <h2>Active torrents</h2>
+    <h2>Active torrents</h2><div data-live="torrents">
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
-    ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}
-    <h2 id="subtitles">Subtitles</h2>${subsStatus()}
-    <h2 id="artwork">Posters &amp; info</h2>${artworkStatus()}
-    <h2>IMDb ratings</h2><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
-    ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}
-    <h2>Library</h2><p class="muted">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} books · ${count('other') + count('auto')} other · ${folders.length} folder(s) watched</p></div>`,
-  { refresh: 5, nav: 'status' }))
+    ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}</div>
+    <h2 id="subtitles">Subtitles</h2><div data-live="subs">${subsStatus()}</div>
+    <h2 id="artwork">Posters &amp; info</h2><div data-live="art">${artworkStatus()}</div>
+    <h2>IMDb ratings</h2><div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
+    ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}</div>
+    <h2>Library</h2><p class="muted" data-live="library">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} book${count('book') === 1 ? '' : 's'} · ${count('other') + count('auto')} other · ${folders.length} folder${folders.length === 1 ? '' : 's'} watched</p></div>`,
+  { nav: 'status' }))
 })
 
 app.post('/stop-all', checkCsrf, async (req, res) => {

@@ -104,3 +104,34 @@ for (const d of document.querySelectorAll('.detail-more .desc')) {
   more.addEventListener('click', toggle)
   d.addEventListener('click', () => { if (!d.classList.contains('open')) toggle() })
 }
+
+// Pages with live numbers (Status): refresh just those parts every few seconds.
+// A part you're typing in, or have just changed, is left alone so nothing you enter is lost.
+{
+  const live = () => document.querySelectorAll('[data-live]')
+  if (live().length) {
+    const touched = new Set()
+    document.addEventListener('input', e => { const r = e.target.closest('[data-live]'); if (r) touched.add(r.dataset.live) })
+    document.addEventListener('change', e => { const r = e.target.closest('[data-live]'); if (r) touched.add(r.dataset.live) })
+    let busy = false
+    setInterval(async () => {
+      if (document.hidden || busy) return
+      busy = true
+      try {
+        const res = await fetch(location.pathname + location.search, { headers: { accept: 'text/html' }, credentials: 'same-origin' })
+        if (!res.ok || res.redirected) return
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+        for (const el of live()) {
+          const k = el.dataset.live
+          const fresh = doc.querySelector(`[data-live="${CSS.escape(k)}"]`)
+          if (!fresh || touched.has(k) || el.contains(document.activeElement) || el.innerHTML === fresh.innerHTML) continue
+          // keep sections you opened open
+          const label = s => s.textContent.replace(/\d+/g, '').trim()
+          const open = new Set([...el.querySelectorAll('details[open] > summary')].map(label))
+          el.innerHTML = fresh.innerHTML
+          for (const s of el.querySelectorAll('details > summary')) if (open.has(label(s))) s.parentElement.open = true
+        }
+      } catch {} finally { busy = false }
+    }, 4000)
+  }
+}
