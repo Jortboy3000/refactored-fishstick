@@ -1581,6 +1581,22 @@ async function playCompat (item, files, idx) {
   } catch { return 'unknown' }
 }
 
+// What the quality picker needs: how big the file's stream is, and where you're watching from
+// ("here" this computer, "home" Wi-Fi, "away" through Tailscale or another proxy)
+const whereFrom = req => fromHere(req) ? 'here' : tailscale.isTailscaleIp(req.socket.remoteAddress) || req.headers['x-forwarded-for'] || req.headers['tailscale-user-login'] ? 'away' : 'home'
+async function playMedia (item, files, idx, req) {
+  const out = { compat: 'yes', bitrate: 0, height: 0, where: whereFrom(req) }
+  if (kind(files[idx].name) !== 'video' || item.live) return out
+  const src = ffInput(item, files, idx)
+  try {
+    const info = await Promise.race([transcode.probe(src), new Promise((resolve, reject) => setTimeout(() => reject(new Error('slow')), 4000))])
+    out.compat = transcode.compat(info, src.ext)
+    out.bitrate = info.bitrate || (info.duration && files[idx].length ? Math.round(files[idx].length * 8 / info.duration) : 0)
+    out.height = info.video?.height || 0
+  } catch { out.compat = 'unknown' }
+  return out
+}
+
 // Everything the player needs for one file; also sent as JSON when the next episode
 // loads in place (so fullscreen and the "allowed to play" state carry over)
 function playInfo (item, files, idx) {
@@ -1696,6 +1712,22 @@ app.post('/api/cast/stop', express.json({ limit: '2kb' }), inProfile, castCsrf, 
 })
 app.get('/api/cast/status', async (req, res) => res.json(await cast.status(String(req.query.device || ''))))
 
+// Connection check for picking a quality: random bytes (so nothing can compress them)
+const SPEED_BYTES = crypto.randomBytes(1 << 20)
+app.get('/api/speed', (req, res) => {
+  const kb = Math.min(Math.max(parseInt(req.query.kb, 10) || 512, 16), 8192)
+  res.set({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': kb * 1024 })
+  let left = kb * 1024
+  const more = () => {
+    while (left > 0) {
+      const n = Math.min(left, SPEED_BYTES.length); left -= n
+      if (!res.write(n === SPEED_BYTES.length ? SPEED_BYTES : SPEED_BYTES.subarray(0, n))) return res.once('drain', more)
+    }
+    res.end()
+  }
+  more()
+})
+
 // Converted playback (see transcode.js): a playlist, then 6-second pieces made as they're asked for
 app.get('/hls/:id/:idx/index.m3u8', async (req, res) => {
   const item = await loadItem(req, res, false)
@@ -1705,8 +1737,9 @@ app.get('/hls/:id/:idx/index.m3u8', async (req, res) => {
   const idx = Number(req.params.idx)
   if (!files[idx] || files[idx].missing || kind(files[idx].name) !== 'video') return res.sendStatus(404)
   try {
-    const s = await transcode.session(ffInput(item, files, idx))
-    res.set({ 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store', 'X-Convert': transcode.describe(s) }).send(transcode.playlist(s))
+    const q = transcode.QUALITIES.includes(req.query.q) ? req.query.q : 'orig'
+    const s = await transcode.session(ffInput(item, files, idx), q)
+    res.set({ 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store', 'X-Convert': transcode.describe(s) }).send(transcode.playlist(s, q === 'orig' ? '' : `?q=${q}`))
   } catch (err) {
     res.status(500).type('text').send(err.message)
   }
@@ -1719,7 +1752,7 @@ app.get('/hls/:id/:idx/:k.ts', async (req, res) => {
   const idx = Number(req.params.idx); const k = Number(req.params.k)
   if (!files[idx] || !Number.isInteger(k) || k < 0) return res.sendStatus(404)
   try {
-    const s = await transcode.session(ffInput(item, files, idx))
+    const s = await transcode.session(ffInput(item, files, idx), transcode.QUALITIES.includes(req.query.q) ? req.query.q : 'orig')
     if (k >= s.bounds.length - 1) return res.sendStatus(404)
     const file = await transcode.segment(s, k)
     res.set({ 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' }).sendFile(file)
@@ -1736,7 +1769,7 @@ app.get('/api/play/:id/:idx', async (req, res) => {
   const idx = Number(req.params.idx)
   if (!files[idx] || !['video', 'audio'].includes(kind(files[idx].name))) return res.sendStatus(404)
   markOpened(item, idx)
-  res.json({ ...playInfo(item, files, idx), compat: await playCompat(item, files, idx) })
+  res.json({ ...playInfo(item, files, idx), ...await playMedia(item, files, idx, req) })
 })
 
 // "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
@@ -1766,14 +1799,14 @@ app.get('/item/:id/view/:idx', async (req, res) => {
     <div class="player-title" id="player-title">${esc(heading)}</div>${extra || '<span></span>'}</div>`
 
   if (k === 'video' || k === 'audio') {
-    const info = { ...playInfo(item, files, idx), compat: await playCompat(item, files, idx) }
+    const info = { ...playInfo(item, files, idx), ...await playMedia(item, files, idx, req) }
     const controls = `<div class="player-tools">
       <a class="tool" id="prev-link" href="${info.prev || '#'}" title="Previous" aria-label="Previous"${info.prev ? '' : ' hidden'}>${ICON.prev}</a>
       <button type="button" class="tool" id="cast-btn" title="Play on TV" aria-label="Play on TV">${ICON.cast}</button>
       <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
       <a class="tool" id="next-link" href="${info.next?.url || '#'}" title="Next (N)" aria-label="Next"${info.next ? '' : ' hidden'}>${ICON.next}<span>Next</span></a></div>`
     const tracks = info.tracks.map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
-    const attrs = `id="player" controls autoplay preload="auto"${info.compat === 'no' || info.compat === 'hevc' ? '' : ` src="${info.src}"`} data-info="${esc(JSON.stringify(info))}"`
+    const attrs = `id="player" controls autoplay preload="auto"${info.compat === 'no' || info.compat === 'hevc' || info.where !== 'here' ? '' : ` src="${info.src}"`} data-info="${esc(JSON.stringify(info))}"`
     const castUi = `<div id="cast-panel" class="cast-panel" role="dialog" aria-label="Play on TV" hidden>
         <div class="cast-head"><b>Play on TV</b><button type="button" class="ghost small" id="cast-close" aria-label="Close">✕</button></div>
         <div id="cast-list" class="cast-list"></div>

@@ -271,10 +271,23 @@ Keys on a computer: Space play/pause, ←/→ skip 10 s, F fullscreen, N next.
 **Videos the browser can't play** (MKV, x265/HEVC, AC3 or DTS sound, AVI, WMV…) are converted
 by ffmpeg while you watch, and you can still skip around. You'll see "Converting for this
 device…" for a second or two. If only the sound needs changing (most MKVs), the picture is
-copied as is, so it's light on the computer. Otherwise the picture is re-encoded to H.264. A
-modern PC handles 1080p in real time. On a slow computer, set `TRANSCODE_ENCODER` to use the
-graphics card: `h264_nvenc` (NVIDIA), `h264_qsv` (Intel) or `h264_amf` (AMD). If even that
-fails, the player offers **Open in VLC** or another app.
+copied as is, so it's light on the computer. Otherwise the picture is re-encoded to H.264,
+with the graphics card when there is one (NVIDIA, Intel, AMD or Apple; found automatically when
+Stream starts, and it falls back to the processor if the card can't handle a file).
+`TRANSCODE_ENCODER=libx264` forces the processor; `h264_nvenc`, `h264_qsv`, `h264_amf` or
+`h264_videotoolbox` force a card. If even that fails, the player offers **Open in VLC** or another app.
+
+**Quality** (the button next to the speed, videos only):
+- **Auto** (the default): on this computer it plays the file as it is. On another device it
+  checks the connection first (a second or less) and, if the file is too big for it, the computer
+  makes a smaller version as you watch: 1080p, 720p, 480p or 360p. If the video keeps stopping to
+  load, it steps down by itself and says so. At home on Wi-Fi you'll nearly always get the original;
+  on mobile data through Tailscale it picks what keeps playing smoothly.
+- Pick **Original** or a size to fix it; that choice is remembered on that device.
+- The panel also shows what's playing: picture size, the file's bitrate, your connection and how
+  much is loaded ahead.
+
+Dropped connections (a phone switching networks, a Wi-Fi blip) are retried and pick up where they stopped.
 
 **TV shows:** episodes play in season/episode order (it reads names like `S02E05`, `2x05`
 or `Season 2/05 - Title`). Finish an episode and the home page shows the next one under

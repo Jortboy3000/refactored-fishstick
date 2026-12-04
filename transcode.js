@@ -4,15 +4,28 @@
 //
 // - Picture already H.264 (most MKVs): copied as is, only the sound is converted. Cheap.
 //   This needs the file's keyframe positions, so it's for files on this computer.
-// - Anything else: re-encoded to H.264 (libx264 "veryfast", at most 1080p).
-//   Set TRANSCODE_ENCODER=h264_nvenc / h264_qsv / h264_amf to use the graphics card.
+// - Anything else: re-encoded to H.264, at most 1080p. Uses the graphics card when it can
+//   (NVIDIA, Intel, AMD, Apple: found automatically at start), else the processor (libx264).
+//   TRANSCODE_ENCODER=libx264 / h264_nvenc / h264_qsv / h264_amf / h264_videotoolbox picks one.
+//
+// Lower quality (1080p/720p/480p/360p) re-encodes at a capped bitrate, for slow connections
+// like mobile data away from home. "orig" is the full-quality version above.
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 
 const FFMPEG = process.env.FFMPEG || 'ffmpeg'
 const FFPROBE = process.env.FFPROBE || 'ffprobe'
-const ENCODER = process.env.TRANSCODE_ENCODER || 'libx264'
+let ENCODER = process.env.TRANSCODE_ENCODER || 'libx264'
+let encoderChecked = !!process.env.TRANSCODE_ENCODER
+// Quality levels: picture fits in w x h, video and sound bitrates in kbit/s
+export const LEVELS = {
+  1080: { w: 1920, h: 1080, v: 8000, a: 192 },
+  720: { w: 1280, h: 720, v: 4000, a: 160 },
+  480: { w: 854, h: 480, v: 1500, a: 128 },
+  360: { w: 640, h: 360, v: 700, a: 96 }
+}
+export const QUALITIES = ['orig', ...Object.keys(LEVELS).sort((a, b) => b - a)]
 const SEG = 6 // seconds per piece
 const MAX_JOBS = 2 // ffmpeg processes converting at once (one per person watching)
 let DIR = ''
@@ -25,6 +38,38 @@ export function init (dataDir) {
   fs.rmSync(DIR, { recursive: true, force: true }) // leftovers from last time
   fs.mkdirSync(DIR, { recursive: true })
   setInterval(sweep, 30_000).unref()
+  findEncoder()
+}
+
+// Try the graphics card encoders this computer might have with a one-second test clip
+async function findEncoder () {
+  if (encoderChecked) return
+  encoderChecked = true
+  const tries = process.platform === 'darwin' ? ['h264_videotoolbox'] : ['h264_nvenc', 'h264_qsv', 'h264_amf']
+  for (const enc of tries) {
+    try {
+      await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=1',
+        ...encoderArgs(enc, null), '-f', 'null', '-'], { timeout: 20_000 })
+      ENCODER = enc
+      console.log(`  Converting video with the graphics card (${enc})`)
+      return
+    } catch {}
+  }
+}
+export const encoder = () => ENCODER
+
+// Settings for each encoder; lvl = a LEVELS entry, or null for full quality
+function encoderArgs (enc, lvl) {
+  const kb = n => `${Math.round(n)}k`
+  const cap = lvl ? lvl.v : 10000
+  const pix = ['-pix_fmt', enc === 'h264_qsv' ? 'nv12' : 'yuv420p']
+  if (enc === 'libx264') return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', lvl ? '23' : '21', '-maxrate', kb(lvl ? cap : 20000), '-bufsize', kb((lvl ? cap : 20000) * 2), ...pix, '-profile:v', 'high']
+  const rate = ['-b:v', kb(cap * 0.8), '-maxrate', kb(cap), '-bufsize', kb(cap * 2)]
+  if (enc === 'h264_nvenc') return ['-c:v', enc, '-preset', 'p4', '-rc', 'vbr', ...rate, ...pix, '-profile:v', 'high']
+  if (enc === 'h264_qsv') return ['-c:v', enc, '-preset', 'faster', ...rate, ...pix, '-profile:v', 'high']
+  if (enc === 'h264_amf') return ['-c:v', enc, '-quality', 'speed', '-rc', 'vbr_peak', ...rate, ...pix, '-profile:v', 'high']
+  if (enc === 'h264_videotoolbox') return ['-c:v', enc, '-realtime', '1', ...rate, ...pix, '-profile:v', 'high']
+  return ['-c:v', enc, ...rate, ...pix]
 }
 
 function run (bin, args, { timeout = 60_000 } = {}) {
@@ -44,7 +89,7 @@ const inputArgs = src => [...(src.headers ? ['-headers', Object.entries(src.head
 export function probe (src) {
   if (probes.has(src.input)) return probes.get(src.input)
   const p = run(FFPROBE, ['-v', 'error', ...inputArgs(src).slice(0, -2), '-show_entries',
-    'format=duration,format_name:stream=index,codec_type,codec_name,profile,pix_fmt,width,height,channels:stream_disposition=default:stream_tags=language',
+    'format=duration,format_name,bit_rate:stream=index,codec_type,codec_name,profile,pix_fmt,width,height,channels:stream_disposition=default:stream_tags=language',
     '-of', 'json', src.input], { timeout: 20_000 }).then(out => {
     const j = JSON.parse(out)
     const streams = j.streams || []
@@ -54,6 +99,7 @@ export function probe (src) {
     const a = audios.find(s => /^(en|eng)$/i.test(s.tags?.language || '')) || audios.find(s => s.disposition?.default) || audios[0]
     return {
       duration: Number(j.format?.duration) || 0,
+      bitrate: Number(j.format?.bit_rate) || 0, // bits per second, whole file
       format: j.format?.format_name || '',
       video: v ? { index: v.index, codec: v.codec_name, profile: v.profile || '', pix: v.pix_fmt || '', width: v.width, height: v.height } : null,
       audio: a ? { index: a.index, codec: a.codec_name, channels: a.channels || 2 } : null
@@ -99,19 +145,21 @@ async function keyframeBounds (src, duration) {
   return bounds
 }
 
-// Set up (or reuse) a conversion for one file. src: { key, input, headers, local, ext }
-export async function session (src) {
-  let s = sessions.get(src.key)
+// Set up (or reuse) a conversion for one file at one quality. src: { key, input, headers, local, ext }
+export async function session (src, q = 'orig') {
+  if (!QUALITIES.includes(String(q))) q = 'orig'
+  const key = `${src.key}@${q}`
+  let s = sessions.get(key)
   if (s && s.input === src.input) { s.used = Date.now(); return s.ready }
-  s = { key: src.key, input: src.input, src, used: Date.now(), job: null, dir: path.join(DIR, src.key.replace(/[^a-z0-9]+/gi, '_')) }
-  sessions.set(src.key, s)
+  s = { key, file: src.key, q, lvl: LEVELS[q] || null, input: src.input, src, used: Date.now(), job: null, dir: path.join(DIR, key.replace(/[^a-z0-9]+/gi, '_')) }
+  sessions.set(key, s)
   s.ready = (async () => {
     const info = await probe(src)
     if (!info.video) throw new Error('no video in this file')
     const duration = info.duration || 0
     if (!duration) throw new Error('couldn’t read how long this video is')
     let bounds = null
-    if (h264ok(info.video) && src.local) bounds = await keyframeBounds(src, duration).catch(() => null)
+    if (!s.lvl && h264ok(info.video) && src.local) bounds = await keyframeBounds(src, duration).catch(() => null)
     s.copyVideo = !!bounds
     if (!bounds) {
       bounds = []
@@ -120,16 +168,16 @@ export async function session (src) {
     }
     s.bounds = bounds
     s.info = info
-    s.copyAudio = info.audio?.codec === 'aac' && info.audio.channels <= 2
+    s.copyAudio = !s.lvl && info.audio?.codec === 'aac' && info.audio.channels <= 2
     fs.rmSync(s.dir, { recursive: true, force: true })
     fs.mkdirSync(s.dir, { recursive: true })
     return s
   })()
-  s.ready.catch(() => sessions.delete(src.key))
+  s.ready.catch(() => sessions.delete(key))
   return s.ready
 }
 
-export function playlist (s) {
+export function playlist (s, suffix = '') {
   const b = s.bounds
   const n = b.length - 1
   let max = 0
@@ -137,7 +185,7 @@ export function playlist (s) {
   for (let i = 0; i < n; i++) {
     const d = b[i + 1] - b[i]
     if (d > max) max = d
-    lines.push(`#EXTINF:${d.toFixed(3)},`, `${i}.ts`)
+    lines.push(`#EXTINF:${d.toFixed(3)},`, `${i}.ts${suffix}`)
   }
   return ['#EXTM3U', '#EXT-X-VERSION:3', `#EXT-X-TARGETDURATION:${Math.ceil(max)}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', ...lines, '#EXT-X-ENDLIST', ''].join('\n')
 }
@@ -145,6 +193,8 @@ export function playlist (s) {
 // ffmpeg from piece k onwards; finished pieces are listed in done.csv as they complete
 function startJob (s, k) {
   stopJob(s)
+  // the same file at another quality isn't needed any more: you switched
+  for (const o of sessions.values()) if (o !== s && o.file === s.file) stopJob(o)
   // only MAX_JOBS conversions at once: stop the one used least recently
   const running = [...sessions.values()].filter(x => x.job && x !== s).sort((a, b) => a.used - b.used)
   while (running.length >= MAX_JOBS) stopJob(running.shift())
@@ -154,15 +204,18 @@ function startJob (s, k) {
   // cut points, counted from where this run starts
   const times = b.slice(k + 1, -1).map(t => (t - start).toFixed(3)).join(',')
   const v = s.info.video
+  const lvl = s.lvl
+  s.encoder = ENCODER
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin',
     ...(start > 0 ? ['-ss', start.toFixed(3)] : []), ...inputArgs(s.src),
     '-copyts', '-avoid_negative_ts', 'disabled', '-map', `0:${v.index}`, ...(s.info.audio ? ['-map', `0:${s.info.audio.index}`] : []), '-sn', '-dn',
     ...(s.copyVideo
       ? ['-c:v', 'copy']
-      : ['-c:v', ENCODER, ...(ENCODER === 'libx264' ? ['-preset', 'veryfast', '-crf', '22'] : ['-b:v', '6M']),
-          '-pix_fmt', 'yuv420p', '-profile:v', 'high', '-vf', `scale=w='min(1920,iw)':h=-2`,
+      : [...encoderArgs(s.encoder, lvl),
+          // fit inside the level's size, never bigger than the original
+          '-vf', `scale=w='min(${lvl ? lvl.w : 1920},iw)':h='min(${lvl ? lvl.h : 1080},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2`,
           '-force_key_frames', `expr:gte(t,n_forced*${SEG})`]),
-    ...(s.info.audio ? (s.copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k']) : []),
+    ...(s.info.audio ? (s.copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-ac', '2', '-b:a', `${lvl ? lvl.a : 192}k`]) : []),
     '-f', 'segment', '-segment_format', 'mpegts', '-segment_format_options', 'mpegts_copyts=1',
     ...(times ? ['-segment_times', times] : ['-segment_time', '100000']),
     '-segment_start_number', String(k), '-segment_list', list, '-segment_list_type', 'csv', '-reset_timestamps', '0',
@@ -209,6 +262,13 @@ export async function segment (s, k) {
     if (!s.job) startJob(s, k) // another viewer's job pushed ours out
     if (s.job.ended) {
       if (done()) return file
+      // The graphics card couldn't do this one (some can't take every file): use the processor
+      if (!s.copyVideo && s.encoder !== 'libx264' && !countDone(s, s.job)) {
+        console.log(`  ${s.encoder} failed (${s.job.error.trim().split('\n').pop()}); converting with the processor from now on`)
+        ENCODER = 'libx264'
+        startJob(s, k)
+        continue
+      }
       throw new Error(s.job.error.trim().split('\n').pop() || 'conversion stopped')
     }
     s.used = Date.now()
@@ -239,5 +299,5 @@ function sweep () {
   }
 }
 
-export const active = () => [...sessions.values()].filter(s => s.job && !s.job.ended).map(s => ({ key: s.key, copyVideo: s.copyVideo }))
-export const describe = s => s.copyVideo ? 'Converting the sound only' : `Converting the picture to H.264${ENCODER !== 'libx264' ? ` (${ENCODER})` : ''}`
+export const active = () => [...sessions.values()].filter(s => s.job && !s.job.ended).map(s => ({ key: s.key, copyVideo: s.copyVideo, q: s.q }))
+export const describe = s => s.lvl ? `Converting to ${s.q}p${ENCODER !== 'libx264' ? ` (${ENCODER})` : ''}` : s.copyVideo ? 'Converting the sound only' : `Converting the picture to H.264${ENCODER !== 'libx264' ? ` (${ENCODER})` : ''}`
