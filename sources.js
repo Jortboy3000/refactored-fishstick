@@ -498,7 +498,7 @@ export const GENRES = [
   { key: 'Adult', blurb: 'Vintage adult films, erotica and burlesque from the Internet Archive', adult: true, ia: 'subject:(erotica OR erotic OR softcore OR sexploitation OR "stag film" OR "stag films" OR "adult film" OR burlesque OR striptease OR pinup)' }
 ].map(g => ({ label: g.key, blurb: '', ...g }))
 // Clips that aren't the thing itself
-const NOT_A_FILM = /\b(trailers?|teasers?|sample \d*|samples|gameplay|let'?s play|bloopers?|promo|tv spots?)\b|^sample\b/i
+const NOT_A_FILM = /\b(trailers?|teasers?|sample \d*|samples|gameplay|let'?s play|bloopers?|promo|tv spots?|commercials?|bumpers?|ytp|youtube poop|60fps|reupload|unboxing|exploring)\b|^sample\b/i
 export const GENRE = Object.fromEntries(GENRES.map(g => [g.key, g]))
 
 // A source-like object for one genre (search(q) -> results), so it's cached like the others

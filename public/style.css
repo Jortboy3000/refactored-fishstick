@@ -230,6 +230,8 @@ a.link { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
 
 /* IMDb ratings */
 .rating { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.72); color: #f5c518; font-size: .72rem; font-weight: 800; padding: 2px 7px; border-radius: 4px; backdrop-filter: blur(4px); }
+.card-box:has(.drop-btn) .rating { top: auto; bottom: 12px; } /* the × sits where the rating usually goes */
+.card-box:has([data-nope]) .rating { display: none; } /* picks show the rating under the title */
 .chip.imdb { background: #f5c518; border-color: #f5c518; color: #000; font-weight: 700; text-decoration: none; }
 .chip.imdb b { font-weight: 900; margin-right: 2px; }
 .chip.imdb span { font-weight: 500; opacity: .7; margin-left: 2px; }
@@ -755,3 +757,9 @@ main { padding-bottom: env(safe-area-inset-bottom); }
 .adult-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .adult-check .muted { flex-basis: 100%; font-weight: 400; }
 @media (max-width: 600px) { .genre-grid { grid-template-columns: 1fr 1fr; } .genre-tile { min-height: 96px; } }
+
+/* ---------- for you */
+.skeleton { background: linear-gradient(100deg, var(--bg2) 30%, var(--bg3) 50%, var(--bg2) 70%); background-size: 300% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0 } to { background-position: 0 0 } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+.foryou-wait .card-box { pointer-events: none; }

@@ -195,6 +195,19 @@ the big picture at the top of Home). **Undo** puts it back. It comes back by its
 and your place is kept. On a title's page there's also **Remove from Continue**, and **Forget my place**
 to start from the beginning next time.
 
+## For you
+
+Home has picks for whoever is watching, right under My List (they load a moment after the page, so Home never waits on them). **For you** (Home → See all, or `/foryou`) shows the lot.
+
+- **Top picks** come from the genres you actually watch (IMDb's genres for each title). Recent viewing counts more than old, and anything on your My List counts a little too.
+- **Because you watched…** finds films like one you watched lately: the same kind of film, from around the same time, rated well on IMDb.
+- **More comedy / adventure / …** for your favourite genres, and documentaries to try.
+- Someone new gets **Great free films to start with** until they've watched a few things.
+- Picks are free films online (Internet Archive, PeerTube, NASA) and things in your library you haven't watched yet. Nothing you've finished or are halfway through.
+- Press **×** on anything that isn't for you and it won't come back (Undo is right there). **Bring back hidden picks** at the bottom of the For you page clears them.
+- Everyone gets their own picks. Adult titles only show for people with **Show adult titles** on.
+- They change a little each day, and refresh every 15 minutes.
+
 ## People (profiles)
 
 Click the square with your initial (top right), then **Add person**. Everyone gets their own

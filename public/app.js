@@ -274,3 +274,31 @@ function undoToast (text, undo) {
   t.classList.add('show')
   clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show') }, 6000)
 }
+
+// "For you" rows on Home load after the page, so it opens straight away
+document.querySelectorAll('[data-foryou]').forEach(function (box) {
+  fetch('/foryou/rows', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : '' })
+    .then(function (html) { box.innerHTML = html })
+    .catch(function () { box.innerHTML = '' })
+})
+
+// × on a pick: not for me (Undo brings it back)
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest('[data-nope]')
+  if (!btn) return
+  e.preventDefault()
+  var token = (document.querySelector('meta[name=csrf]') || {}).content
+  var id = btn.getAttribute('data-nope')
+  var post = function (undo) {
+    return fetch('/api/foryou/nope', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify({ id: id, undo: undo }) })
+      .then(function (r) { if (!r.ok) throw new Error(r.status) })
+  }
+  btn.disabled = true
+  post(false).then(function () {
+    document.querySelectorAll('[data-nope="' + CSS.escape(id) + '"]').forEach(function (b) {
+      var box = b.closest('.card-box')
+      if (box) { box.classList.add('gone'); setTimeout(function () { box.remove() }, 220) }
+    })
+    undoToast('Won’t suggest that again', function () { post(true).then(function () { location.reload() }) })
+  }).catch(function () { btn.disabled = false; toast('Couldn’t hide it') })
+})
