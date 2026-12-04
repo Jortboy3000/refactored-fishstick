@@ -436,6 +436,15 @@ a file.
 - **Keyboard (video):** space = play/pause, ← / → = skip 10s, F = fullscreen,
   N = next episode. In books, ← / → turn pages.
 
+## Web version (Vercel)
+
+The same app also runs on Vercel as a website, linked to this GitHub repo: every push to `main` updates it.
+
+- **Log in with the password** set as `PASSWORD` in the Vercel project (Settings → Environment Variables). Without one it refuses to start, because anyone on the internet can reach it.
+- **It plays the free online libraries:** Discover, genres, For you, search, My List, people and Kids mode all work. Videos play straight from their source.
+- **Not on the web:** torrents, your own files, uploads, casting to the TV, IMDb ratings (the ratings file is too big to download there) and the Phone page. Use Stream on your computer for those.
+- **It forgets now and then.** Vercel doesn't keep files, so your library, people, progress and My List on the web version start over every so often (after a quiet spell, or a new deploy). It's separate from Stream on your computer, which keeps everything.
+
 ## Good to know
 
 - Streaming still downloads the parts you watch. They're cached in
