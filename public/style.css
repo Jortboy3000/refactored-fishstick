@@ -466,3 +466,35 @@ button.wide { width: 100%; margin-top: 8px; }
   .suggest { position: fixed; top: var(--suggest-top, 60px); left: 12px; right: 12px; width: auto; }
   .search-big { border-radius: 14px; }
 }
+
+/* ---------- play on TV */
+.player-tools .tool svg { width: 20px; height: 20px; }
+.cast-panel { position: fixed; top: 64px; right: var(--pad); z-index: 30; width: min(360px, calc(100vw - 24px)); background: #16161c; border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px; box-shadow: 0 16px 50px rgba(0,0,0,.6); }
+.cast-panel[hidden], .casting[hidden] { display: none; }
+.cast-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.cast-list { display: grid; gap: 6px; margin-bottom: 12px; }
+.cast-list > .ghost { justify-self: start; }
+.cast-dev { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 10px;
+  background: rgba(255,255,255,.06); border: 1px solid transparent; color: inherit; font: inherit; cursor: pointer; }
+.cast-dev:hover, .cast-dev:focus-visible { border-color: rgba(255,255,255,.4); }
+.cast-add { display: flex; gap: 8px; margin-bottom: 8px; }
+.cast-add input { flex: 1; min-width: 0; margin: 0; }
+.cast-panel p { margin: 0; }
+.casting { position: fixed; inset: 0; z-index: 25; display: grid; place-items: center; padding: 70px 16px 24px;
+  background: radial-gradient(ellipse at center, rgba(20,20,30,.92), rgba(0,0,0,.97)); }
+.casting-box { width: min(560px, 100%); text-align: center; }
+.casting .kicker { display: inline-flex; align-items: center; gap: 8px; }
+.casting .kicker svg { width: 18px; height: 18px; }
+.casting h2 { font-size: clamp(1.3rem, 4vw, 2rem); margin: 8px 0 4px; }
+.casting #cast-state { min-height: 1.3em; }
+.casting input[type=range] { width: 100%; accent-color: var(--accent, #e50914); margin: 18px 0 4px; }
+.cast-times { display: flex; justify-content: space-between; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.cast-ctrls { display: flex; justify-content: center; align-items: center; gap: 14px; margin: 18px 0; }
+.cast-ctrls .btn { min-width: 120px; justify-content: center; }
+.cast-ctrls .ghost { min-width: 64px; font-size: 1.05rem; }
+.cast-vol { display: flex; align-items: center; gap: 10px; max-width: 320px; margin: 0 auto 18px; }
+.cast-vol input[type=range] { margin: 0; }
+.casting .btns { justify-content: center; }
+body.is-casting .player-bar { z-index: 26; opacity: 1 !important; pointer-events: auto !important; }
+body.is-casting .skip-btn, body.is-casting .upnext { display: none; }

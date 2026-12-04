@@ -238,6 +238,16 @@ fullscreen stays on. Untick **Auto-play next episode** to turn that off. After t
 in a row without touching anything it asks **Still watching?**. Separate downloads of the same
 show (e.g. `Show.S01E02` and `Show.S01E03`) follow on from each other too.
 
+**Play on TV:** press the TV button in the player and pick your TV. Works with Chromecast,
+Google TV and TVs with Chromecast built in, and most smart TVs that support DLNA (Samsung,
+LG, Sony, Philips…). Stream tells the TV what to play and the TV fetches the video straight
+from Stream, so your phone becomes the remote: pause, skip, volume, and **Stop and watch
+here** carries on on your phone where the TV was. Videos a Chromecast can't play are converted
+for it, subtitles go along, and the next episode starts on the TV by itself. If your TV isn't
+listed, type its address (find it in the TV's network settings); Stream remembers it. The TV
+has to be on the same Wi-Fi as the computer running Stream, and the "Allow phones" firewall
+step must have been done on Windows.
+
 **Skip intro** learns from you: skip past a show's intro once (jump forward in the first few
 minutes), and the next episodes offer a **Skip intro** button at that spot.
 

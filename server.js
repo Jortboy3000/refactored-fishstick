@@ -22,6 +22,7 @@ import * as tailscale from './tailscale.js'
 import { parseEp, epLabel, epCompare, showKey } from './episodes.js'
 import * as finder from './search.js'
 import * as transcode from './transcode.js'
+import * as cast from './cast.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -394,6 +395,7 @@ const typeLabel = i => SOURCE_TYPE[i.src] || TYPE_LABEL[i.type]
 const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 360
 
 const ICON = {
+  cast: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.5a3.5 3.5 0 0 1 3.5 3.5M3 13.5a7.5 7.5 0 0 1 7.5 7.5M3 9.5A11.5 11.5 0 0 1 14.5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 7V5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
@@ -544,6 +546,19 @@ function isPrivate (ip = '') {
 }
 app.use((req, res, next) => (isPrivate(req.socket.remoteAddress) ? next() : res.status(403).end('Forbidden')))
 
+// TVs fetch videos, subtitles and pictures through /c/<secret>/…: no login needed for those
+// (a TV can't type a password), and other sites' players (the Chromecast's) are allowed to read them
+const CAST_TOKEN = crypto.randomBytes(12).toString('hex')
+app.use(`/c/${CAST_TOKEN}`, (req, res, next) => {
+  if (!/^\/(stream|hls|subs|gensubs|art)\//.test(req.path)) return res.sendStatus(404)
+  req.cast = true
+  res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range, Content-Type', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range',
+    'transferMode.dlna.org': 'Streaming', 'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000' })
+  if (req.method === 'OPTIONS') return res.sendStatus(204)
+  req.originalUrl = req.url // without the /c/<secret> part
+  app.handle(req, res, next)
+})
+
 app.use((req, res, next) => {
   res.set({
     'Content-Security-Policy': "default-src 'self'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'self'; form-action 'self'",
@@ -585,7 +600,7 @@ app.post('/login', (req, res) => {
   res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
 })
 app.use((req, res, next) => {
-  if (!hasPassword() || isLoopback(req.socket.remoteAddress) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req)) return next()
+  if (!hasPassword() || isLoopback(req.socket.remoteAddress) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req) || req.cast) return next()
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
@@ -886,7 +901,10 @@ function sidecarSubs (files, idx) {
   const base = path.basename(files[idx].name, path.extname(files[idx].name)).toLowerCase()
   const all = files.map((s, i) => ({ s, i })).filter(({ s }) => kind(s.name) === 'subtitle' && !s.missing)
   const matching = all.filter(({ s }) => s.name.toLowerCase().startsWith(base))
-  return matching.length ? matching : all
+  if (matching.length) return matching
+  // otherwise only ones that aren't clearly for another video (S01E01.srt isn't for S01E02)
+  const others = files.filter((f, i) => i !== idx && kind(f.name) === 'video').map(f => path.basename(f.name, path.extname(f.name)).toLowerCase())
+  return all.filter(({ s }) => !others.some(o => s.name.toLowerCase().startsWith(o)))
 }
 const hasSubs = (item, files, idx) => sidecarSubs(files, idx).length > 0 || subs.tracks(item.id, idx).length > 0
 
@@ -1330,6 +1348,75 @@ function playInfo (item, files, idx) {
   }
 }
 
+// ------------------------------------------------------------------ cast to TV (see cast.js)
+const CAST_FILE = path.join(DATA, 'cast.json')
+cast.setManual(readJson(CAST_FILE, { manual: [] }).manual)
+
+// The address a TV uses to reach us: ours on the same home network as the TV
+function addressFor (host) {
+  const nets = Object.values(os.networkInterfaces()).flat().filter(a => a && a.family === 'IPv4' && !a.internal)
+  const toNum = ip => ip.split('.').reduce((n, x) => (n << 8) + Number(x), 0) >>> 0
+  const same = nets.find(a => a.netmask && ((toNum(a.address) & toNum(a.netmask)) >>> 0) === ((toNum(host) & toNum(a.netmask)) >>> 0))
+  const ip = same?.address || lanUrls()[0]?.replace(/^https?:\/\/|:\d+.*$/g, '') || '127.0.0.1'
+  return `http://${ip}:${PORT}/c/${CAST_TOKEN}`
+}
+const castCsrf = (req, res, next) => (req.get('x-csrf') === csrf ? next() : res.sendStatus(403))
+
+app.get('/api/cast/devices', async (req, res) => {
+  const list = await cast.discover({ fresh: req.query.fresh === '1' })
+  res.json({ devices: list.map(d => ({ id: d.id, name: d.name, kind: d.kind, model: d.model })) })
+})
+app.post('/api/cast/add', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+  try {
+    const d = await cast.addManual(req.body?.addr)
+    fs.writeFileSync(CAST_FILE, JSON.stringify({ manual: cast.manualList() }))
+    res.json({ device: { id: d.id, name: d.name, kind: d.kind, model: d.model } })
+  } catch (err) { res.status(400).json({ error: err.message }) }
+})
+app.post('/api/cast/play', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+  const { device, id } = req.body || {}
+  const idx = Number(req.body?.idx)
+  const item = find(id)
+  const dev = (await cast.discover()).find(d => d.id === device)
+  if (!item || !dev) return res.status(404).json({ error: dev ? 'Not found' : 'That TV isn’t around any more. Search again.' })
+  let files
+  try { files = await getFiles(item) } catch { return res.status(504).json({ error: 'Couldn’t open the file' }) }
+  const f = files[idx]
+  if (!f || !['video', 'audio'].includes(kind(f.name))) return res.status(404).json({ error: 'Not found' })
+  const base = addressFor(dev.host)
+  const info = playInfo(item, files, idx)
+  const compat = await playCompat(item, files, idx)
+  const cover = coverUrl(item)
+  try {
+    markOpened(item, idx)
+    await cast.play(device, {
+      ref: { id: item.id, idx },
+      url: base + info.src,
+      hlsUrl: kind(f.name) === 'video' ? base + `/hls/${item.id}/${idx}/index.m3u8` : '',
+      contentType: MIME[ext(f.name)] || 'video/mp4',
+      compat: kind(f.name) === 'audio' ? 'yes' : compat,
+      title: info.heading,
+      subtitle: item.title,
+      image: cover ? (cover.startsWith('/') ? base + cover : cover) : '',
+      subtitles: info.tracks.map(t => ({ url: base + t.src, label: t.label, lang: t.lang })),
+      duration: progress[item.id]?.files?.[idx]?.dur || 0,
+      at: Number(req.body?.at) || 0
+    })
+    res.json(await cast.status(device))
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Couldn’t reach the TV' })
+  }
+})
+app.post('/api/cast/control', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+  try { res.json(await cast.control(req.body?.device, req.body?.action, req.body?.value)) } catch (err) { res.status(502).json({ error: err.message }) }
+})
+app.post('/api/cast/stop', express.json({ limit: '2kb' }), castCsrf, async (req, res) => {
+  const st = await cast.status(req.body?.device).catch(() => ({}))
+  await cast.stop(req.body?.device).catch(() => {})
+  res.json(st)
+})
+app.get('/api/cast/status', async (req, res) => res.json(await cast.status(String(req.query.device || ''))))
+
 // Converted playback (see transcode.js): a playlist, then 6-second pieces made as they're asked for
 app.get('/hls/:id/:idx/index.m3u8', async (req, res) => {
   const item = await loadItem(req, res, false)
@@ -1403,11 +1490,25 @@ app.get('/item/:id/view/:idx', async (req, res) => {
     const info = { ...playInfo(item, files, idx), compat: await playCompat(item, files, idx) }
     const controls = `<div class="player-tools">
       <a class="tool" id="prev-link" href="${info.prev || '#'}" title="Previous" aria-label="Previous"${info.prev ? '' : ' hidden'}>${ICON.prev}</a>
+      <button type="button" class="tool" id="cast-btn" title="Play on TV" aria-label="Play on TV">${ICON.cast}</button>
       <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
       <a class="tool" id="next-link" href="${info.next?.url || '#'}" title="Next (N)" aria-label="Next"${info.next ? '' : ' hidden'}>${ICON.next}<span>Next</span></a></div>`
     const tracks = info.tracks.map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
     const attrs = `id="player" controls autoplay preload="auto"${info.compat === 'no' || info.compat === 'hevc' ? '' : ` src="${info.src}"`} data-info="${esc(JSON.stringify(info))}"`
-    const extras = `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
+    const castUi = `<div id="cast-panel" class="cast-panel" role="dialog" aria-label="Play on TV" hidden>
+        <div class="cast-head"><b>Play on TV</b><button type="button" class="ghost small" id="cast-close" aria-label="Close">✕</button></div>
+        <div id="cast-list" class="cast-list"></div>
+        <form id="cast-add" class="cast-add"><input name="addr" placeholder="TV address, e.g. 192.168.1.50" autocomplete="off" inputmode="decimal"><button class="small">Add</button></form>
+        <p class="muted small">Chromecast, Google TV and most smart TVs (DLNA: Samsung, LG, Sony…) on the same Wi-Fi as this computer.</p></div>
+      <div id="casting" class="casting" hidden>
+        <div class="casting-box"><p class="kicker">${ICON.cast} Playing on <span id="cast-name"></span></p>
+        <h2 id="cast-title"></h2><p id="cast-state" class="muted small"></p>
+        <input type="range" id="cast-seek" min="0" max="1000" value="0" aria-label="Position">
+        <div class="cast-times"><span id="cast-pos">0:00</span><span id="cast-dur"></span></div>
+        <div class="cast-ctrls"><button type="button" class="ghost" id="cast-back" aria-label="Back 10 seconds">−10</button><button type="button" class="btn primary" id="cast-toggle">Pause</button><button type="button" class="ghost" id="cast-fwd" aria-label="Forward 30 seconds">+30</button></div>
+        <label class="cast-vol"><span class="muted small">Volume</span><input type="range" id="cast-vol" min="0" max="100" value="50"></label>
+        <div class="btns"><button type="button" class="btn" id="cast-stop">Stop and watch here</button><button type="button" class="ghost small" id="cast-next-btn" hidden>Next episode</button></div></div></div>`
+    const extras = castUi + `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
     const body = k === 'video'
       ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video>${extras}
          <div id="converting" class="converting" hidden><span class="spinner"></span><span>Converting for this device…</span></div>

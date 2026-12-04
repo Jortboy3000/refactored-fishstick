@@ -20,6 +20,7 @@
   }
   p.addEventListener('timeupdate', function () { send(false); buttons(); if (!p.seeking) lastTime = p.currentTime })
   p.addEventListener('pause', function () { send(true) })
+  p.addEventListener('play', function () { if (castDev) p.pause() })
   window.addEventListener('pagehide', function () { send(true) })
 
   // ---- Auto-play: on unless you turn it off; after 3 episodes in a row with no touch, ask "Still watching?"
@@ -130,8 +131,10 @@
       if (i === 0) el.default = true
       p.appendChild(el)
     })
-    attach()
-    var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
+    if (!castDev) {
+      attach()
+      var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
+    }
     try { history.replaceState(null, '', next.url) } catch (e) {}
     document.title = next.heading + ' · Stream'
     if ($('player-title')) $('player-title').textContent = next.heading
@@ -184,7 +187,7 @@
 
   // Keyboard: space play/pause, arrows seek, f fullscreen, n next
   document.addEventListener('keydown', function (e) {
-    if (e.target.tagName === 'INPUT') return
+    if (e.target.tagName === 'INPUT' || castDev) return
     if (e.key === ' ' && e.target !== p) { e.preventDefault(); p.paused ? p.play() : p.pause() }
     else if (e.key === 'ArrowRight' && e.target !== p) p.currentTime += 10
     else if (e.key === 'ArrowLeft' && e.target !== p) p.currentTime -= 10
@@ -287,4 +290,139 @@
   }
   // Start: files the server says this browser can't play go straight to converting
   if (p.tagName === 'VIDEO' && !p.getAttribute('src')) attach()
+
+  // ---- Play on TV: the server tells the TV what to play; this page becomes the remote
+  var castDev = null, castTimer = null, castBusy = false, castLast = {}, dragging = false
+  var panel = $('cast-panel'), castBox = $('casting')
+  function api (url, body) {
+    return fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify(body) } : {})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j }) })
+  }
+  var fmt = function (t) { t = Math.max(0, Math.floor(t || 0)); var h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s }
+  function listTvs (fresh) {
+    var list = $('cast-list')
+    list.innerHTML = '<p class="loading"><span class="spinner"></span>Looking for TVs…</p>'
+    api('/api/cast/devices' + (fresh ? '?fresh=1' : '')).then(function (j) {
+      list.textContent = ''
+      j.devices.forEach(function (d) {
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'cast-dev'
+        b.innerHTML = '<b></b><span class="muted small"></span>'
+        b.querySelector('b').textContent = d.name
+        b.querySelector('span').textContent = d.kind === 'chromecast' ? (d.model || 'Chromecast') : (d.model || 'Smart TV') + ' · DLNA'
+        b.onclick = function () { panel.hidden = true; startCast(d, p.currentTime) }
+        list.appendChild(b)
+      })
+      if (!j.devices.length) list.innerHTML = '<p class="muted small">No TVs found. Check the TV is on and on the same Wi-Fi, or type its address below.</p>'
+      var again = document.createElement('button'); again.type = 'button'; again.className = 'ghost small'; again.textContent = 'Search again'
+      again.onclick = function () { listTvs(true) }
+      list.appendChild(again)
+    }).catch(function (e) { list.textContent = e.message })
+  }
+  if ($('cast-btn')) $('cast-btn').onclick = function () { if (castDev) return; panel.hidden = !panel.hidden; if (!panel.hidden) listTvs(false) }
+  if ($('cast-close')) $('cast-close').onclick = function () { panel.hidden = true }
+  if ($('cast-add')) $('cast-add').onsubmit = function (e) {
+    e.preventDefault()
+    var input = this.elements.addr, btn = this.querySelector('button')
+    btn.disabled = true
+    api('/api/cast/add', { addr: input.value }).then(function () { input.value = ''; listTvs(false) })
+      .catch(function (err) { alert(err.message) }).then(function () { btn.disabled = false })
+  }
+
+  function showCasting (d) {
+    castDev = d
+    try { sessionStorage.setItem('castDev', JSON.stringify(d)) } catch (e) {}
+    p.pause()
+    // stop fetching here, so the converter only works for the TV
+    if (mode === 'hls') { info.start = p.currentTime; detach(); p.removeAttribute('src'); p.load() }
+    $('cast-name').textContent = d.name
+    $('cast-title').textContent = info.heading || info.title
+    $('cast-state').textContent = 'Connecting to the TV…'
+    $('cast-next-btn').hidden = !info.next
+    castBox.hidden = false
+    document.body.classList.add('is-casting')
+    clearInterval(castTimer)
+    castTimer = setInterval(pollCast, 1000)
+  }
+  function startCast (d, at) {
+    showCasting(d)
+    castBusy = true
+    api('/api/cast/play', { device: d.id, id: info.id, idx: info.idx, at: at || 0 })
+      .then(function (st) { castBusy = false; updateCast(st) })
+      .catch(function (e) { castBusy = false; $('cast-state').textContent = e.message; setTimeout(function () { if (castDev === d) endCast(null) }, 4000) })
+  }
+  function updateCast (st) {
+    castLast = st
+    var label = { loading: 'Starting…', buffering: 'Loading…', playing: '', paused: 'Paused', ended: 'Finished', error: st.error || 'The TV had a problem' }[st.state]
+    $('cast-state').textContent = (label || '') + (st.converted && st.state !== 'error' ? (label ? ' · ' : '') + 'converted for the TV' : '')
+    $('cast-toggle').textContent = st.state === 'paused' ? 'Play' : 'Pause'
+    if (st.duration && !dragging) {
+      $('cast-seek').value = Math.round((st.position || 0) / st.duration * 1000)
+      $('cast-pos').textContent = fmt(st.position); $('cast-dur').textContent = fmt(st.duration)
+    }
+    if (st.volume != null && document.activeElement !== $('cast-vol')) $('cast-vol').value = Math.round(st.volume * 100)
+    if (st.position > 0 && st.duration) saveProgress({ id: info.id, idx: info.idx, pos: st.position, dur: st.duration })
+  }
+  function pollCast () {
+    if (!castDev || castBusy) return
+    api('/api/cast/status?device=' + encodeURIComponent(castDev.id)).then(function (st) {
+      if (!castDev || castBusy) return
+      if (st.ref && (st.ref.id !== info.id || st.ref.idx !== info.idx)) return
+      if (st.state === 'ended') return castNext()
+      if (st.state === 'stopped') { $('cast-state').textContent = 'Stopped on the TV'; return endCast(castLast.position) }
+      updateCast(st)
+    }).catch(function () {})
+  }
+  // Finished on the TV: the next episode plays there too
+  function castNext () {
+    var n = info.next
+    if (!n || !autoOn()) { updateCast({ state: 'ended', position: castLast.duration, duration: castLast.duration }); clearInterval(castTimer); return }
+    castBusy = true
+    $('cast-state').textContent = 'Up next: ' + n.title
+    fetch('/api/play/' + encodeURIComponent(n.id) + '/' + n.idx).then(function (r) { return r.json() }).then(function (next) {
+      load(next)
+      $('cast-title').textContent = next.heading
+      $('cast-next-btn').hidden = !next.next
+      castBusy = false
+      startCast(castDev, 0)
+    }).catch(function () { castBusy = false })
+  }
+  function endCast (pos) {
+    clearInterval(castTimer); castTimer = null
+    castDev = null
+    try { sessionStorage.removeItem('castDev') } catch (e) {}
+    castBox.hidden = true
+    document.body.classList.remove('is-casting')
+    if (mode === 'hls' || !p.getAttribute('src')) { if (pos > 0) info.start = pos; attach() } else if (pos > 0) p.currentTime = pos
+  }
+  function ctl (action, value) {
+    if (!castDev) return
+    api('/api/cast/control', { device: castDev.id, action: action, value: value }).then(updateCast).catch(function (e) { $('cast-state').textContent = e.message })
+  }
+  if (castBox) {
+    $('cast-toggle').onclick = function () { ctl(castLast.state === 'paused' ? 'play' : 'pause') }
+    $('cast-back').onclick = function () { ctl('seek', Math.max(0, (castLast.position || 0) - 10)) }
+    $('cast-fwd').onclick = function () { ctl('seek', (castLast.position || 0) + 30) }
+    var seek = $('cast-seek')
+    seek.oninput = function () { dragging = true; if (castLast.duration) $('cast-pos').textContent = fmt(seek.value / 1000 * castLast.duration) }
+    seek.onchange = function () { dragging = false; if (castLast.duration) ctl('seek', seek.value / 1000 * castLast.duration) }
+    $('cast-vol').onchange = function () { ctl('volume', this.value / 100) }
+    $('cast-next-btn').onclick = function () { castLast.state = 'ended'; castNext() }
+    $('cast-stop').onclick = function () {
+      var d = castDev; if (!d) return
+      api('/api/cast/stop', { device: d.id }).catch(function () { return {} }).then(function (st) {
+        endCast(st.position || castLast.position)
+        var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
+      })
+    }
+    // Came back to this page while it's on the TV: show the remote again
+    var saved = null
+    try { saved = JSON.parse(sessionStorage.getItem('castDev') || 'null') } catch (e) {}
+    if (saved) {
+      p.pause()
+      api('/api/cast/status?device=' + encodeURIComponent(saved.id)).then(function (st) {
+        if (st.ref && st.ref.id === info.id && st.ref.idx === info.idx && st.state !== 'stopped') { showCasting(saved); updateCast(st) }
+        else { try { sessionStorage.removeItem('castDev') } catch (e) {} }
+      }).catch(function () {})
+    }
+  }
 })()
