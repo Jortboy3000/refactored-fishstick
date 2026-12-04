@@ -385,3 +385,29 @@ button.wide { width: 100%; margin-top: 8px; }
   .upnext { left: 12px; right: 12px; bottom: 80px; max-width: none; }
   .player-note { bottom: auto; top: 60px; padding: 0 12px; }
 }
+
+/* Album player buttons */
+.album-tools { margin: 12px 0 4px; flex-wrap: wrap; }
+.album-tools #pl-shuffle[aria-pressed=true] { background: #fff; color: #000; }
+.playlist li.playing .ep-title { color: var(--accent2, #e50914); }
+.playlist li.playing .num { font-size: 0; }
+.playlist li.playing .num::before { content: "▶"; font-size: .9rem; color: var(--accent2, #e50914); }
+
+/* Reader */
+.reader-tools { gap: 6px; }
+.reader-tools #loc { margin-right: 6px; min-width: 32px; text-align: right; }
+.reader-tools #theme { min-width: 64px; }
+#reader { transition: background .2s; }
+@media (max-width: 760px) {
+  .reader-wrap { padding: 58px 0 0; gap: 0; height: 100dvh; }
+  .reader-wrap .page-btn { display: none; }
+  #reader { border-radius: 0; }
+  .reader-tools .tool { min-width: 36px; padding: 0 8px; }
+  .reader-tools #theme { min-width: 56px; }
+  .album-body { align-items: stretch; }
+  .album-art { align-self: center; width: min(240px, 60vw) !important; }
+  .audio-stage audio, #playlist-player { width: 100%; }
+}
+.reader-wrap { overflow: hidden; width: 100%; }
+#reader { min-width: 0; overflow: hidden; }
+.player-title { min-width: 0; }

@@ -1022,12 +1022,22 @@ app.get('/item/:id/play', async (req, res) => {
   const tracks = indexed(files).filter(r => r.k === 'audio' && !r.f.missing).sort(byPath)
   if (!tracks.length) return res.redirect(`/item/${item.id}`)
   const cover = coverUrl(item)
+  // Pick up where you left off: the last track you were on, at the same spot
+  const prog = progress[item.id]
+  const startAt = Math.max(0, tracks.findIndex(r => r.idx === prog?.idx))
+  const sp = prog?.files?.[tracks[startAt].idx]
+  const startPos = sp?.dur && sp.pos / sp.dur < 0.97 ? sp.pos : 0
   res.send(page(item.title, `<section class="album" style="--h:${hue(item.title)}">
     ${cover ? `<div class="hero-bg" style="background-image:url('${esc(cover)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="album-body"><div class="album-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(item.title)}</span></div>`}</div>
     <div class="album-side"><a class="back" href="/item/${item.id}">${ICON.back} ${esc(item.title)}</a>
-    <p class="kicker">Now playing</p><h1 id="now">${esc(item.title)}</h1>
-    <audio id="playlist-player" controls autoplay data-id="${item.id}"></audio>
+    <p class="kicker">Now playing <span id="trackno" class="muted"></span></p><h1 id="now">${esc(item.title)}</h1>
+    <audio id="playlist-player" controls autoplay data-id="${item.id}" data-album="${esc(item.title)}" data-art="${esc(cover || '')}" data-start="${startAt}" data-pos="${startPos}"></audio>
+    <div class="player-tools album-tools">
+      <button type="button" class="tool" id="pl-prev" aria-label="Previous track" title="Previous">${ICON.prev}</button>
+      <button type="button" class="tool" id="pl-next" aria-label="Next track" title="Next">${ICON.next}</button>
+      <button type="button" class="tool" id="pl-shuffle" aria-pressed="false" title="Shuffle">Shuffle</button>
+      <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button></div>
     <ol class="eps playlist">${tracks.map(({ f, idx }, n) => `<li><a href="/stream/${item.id}/${idx}" data-src="/stream/${item.id}/${idx}" data-idx="${idx}">
       <span class="num">${n + 1}</span><span class="ep"><span class="ep-title">${esc(niceName(f.path))}</span></span></a></li>`).join('')}</ol>
     </div></div></section>`, { scripts: ['/static/progress.js', '/static/playlist.js'] }))
@@ -1079,10 +1089,15 @@ app.get('/item/:id/view/:idx', async (req, res) => {
   }
 
   markOpened(item, idx)
-  if (k === 'pdf' || k === 'text') return res.send(page(name, bar() + `<iframe class="doc" src="${src}"></iframe>`, { bare: true, cls: 'theater' }))
+  // Phone browsers often won't show a PDF inside the page, so there's always an Open button too
+  if (k === 'pdf' || k === 'text') return res.send(page(name, bar(`<div class="player-tools"><a class="tool" href="${src}" target="_blank" rel="noopener">Open</a><a class="tool" href="${src}?download=1">Download</a></div>`) + `<iframe class="doc" src="${src}"></iframe>`, { bare: true, cls: 'theater' }))
   if (k === 'image') return res.send(page(name, bar() + `<div class="stage"><img class="doc-img" src="${src}" alt=""></div>`, { bare: true, cls: 'theater' }))
   if (k === 'epub') {
-    return res.send(page(name, bar(`<span id="loc" class="muted small">Loading…</span>`) +
+    const readerTools = `<div class="player-tools reader-tools"><span id="loc" class="muted small">Loading…</span>
+      <button type="button" class="tool" id="font-down" aria-label="Smaller text" title="Smaller text">A−</button>
+      <button type="button" class="tool" id="font-up" aria-label="Larger text" title="Larger text">A+</button>
+      <button type="button" class="tool" id="theme" title="Page colour">Sepia</button></div>`
+    return res.send(page(name, bar(readerTools) +
       `<div class="reader-wrap"><button id="prev" class="page-btn" aria-label="Previous page">‹</button>
       <div id="reader" data-src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${esc(fp.cfi || '')}"></div>
       <button id="next" class="page-btn" aria-label="Next page">›</button></div>`,
