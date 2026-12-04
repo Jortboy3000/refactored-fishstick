@@ -204,6 +204,11 @@ Go to **Add**:
 
 ## Watching, listening and reading
 
+**In the player:** Previous/Next episode buttons, a speed button (1×–2×, remembered), and
+lock-screen / headphone controls on phones. Turn your phone sideways to go fullscreen.
+Keys on a computer: Space play/pause, ←/→ skip 10 s, F fullscreen, N next.
+If a phone can't play a file (often MKV), the player offers **Open in VLC** or another app instead.
+
 Open an item to see its files. Torrents don't download anything until you open
 a file.
 

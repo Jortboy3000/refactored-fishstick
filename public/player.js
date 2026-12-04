@@ -54,4 +54,74 @@
     ;['mousemove', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, wake) })
     p.addEventListener('pause', wake); p.addEventListener('play', wake)
   }
+
+  // Speed: 1× → 1.25× → 1.5× → 2× → 0.75×, remembered for next time
+  var speeds = [1, 1.25, 1.5, 2, 0.75], speedBtn = document.getElementById('speed')
+  var saved = 1
+  try { saved = Number(localStorage.getItem('speed')) || 1 } catch (e) {}
+  function setSpeed (v) {
+    p.playbackRate = v; p.defaultPlaybackRate = v
+    if (speedBtn) speedBtn.textContent = v + '×'
+    try { localStorage.setItem('speed', v) } catch (e) {}
+  }
+  if (speeds.indexOf(saved) >= 0) setSpeed(saved)
+  if (speedBtn) speedBtn.addEventListener('click', function () { setSpeed(speeds[(speeds.indexOf(p.playbackRate) + 1) % speeds.length] || 1) })
+  p.addEventListener('loadedmetadata', function () { if (p.playbackRate !== p.defaultPlaybackRate) p.playbackRate = p.defaultPlaybackRate })
+
+  // Lock screen / headphone / car controls
+  if ('mediaSession' in navigator) {
+    var ms = navigator.mediaSession
+    try {
+      var art = p.dataset.art ? [{ src: new URL(p.dataset.art, location.href).href, sizes: '512x512' }] : []
+      ms.metadata = new MediaMetadata({ title: p.dataset.title || document.title, album: p.dataset.show || '', artwork: art })
+    } catch (e) {}
+    var on = function (a, f) { try { ms.setActionHandler(a, f) } catch (e) {} }
+    on('play', function () { p.play() }); on('pause', function () { p.pause() })
+    on('seekbackward', function (d) { p.currentTime = Math.max(0, p.currentTime - (d.seekOffset || 10)) })
+    on('seekforward', function (d) { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + (d.seekOffset || 10)) })
+    on('seekto', function (d) { if (d.seekTime != null) p.currentTime = d.seekTime })
+    if (p.dataset.prev) on('previoustrack', function () { location.href = p.dataset.prev })
+    if (p.dataset.next) on('nexttrack', function () { location.href = p.dataset.next })
+  }
+
+  if (p.tagName === 'VIDEO') {
+    // Phone turned sideways while playing: go fullscreen. Back upright: leave it.
+    var mq = window.matchMedia && matchMedia('(orientation: landscape) and (max-height: 500px)')
+    if (mq && mq.addEventListener) {
+      mq.addEventListener('change', function () {
+        try {
+          if (mq.matches && !p.paused && !document.fullscreenElement && p.requestFullscreen) p.requestFullscreen().catch(function () {})
+          else if (!mq.matches && document.fullscreenElement) document.exitFullscreen().catch(function () {})
+        } catch (e) {}
+      })
+    }
+
+    // The browser can't play it (often MKV with unsupported codecs): offer another app instead of a black screen
+    var box2 = document.getElementById('cant-play')
+    var failed = function () {
+      if (!box2 || !box2.hidden) return
+      var url = new URL(p.getAttribute('src'), location.href)
+      var android = /Android/i.test(navigator.userAgent), ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+      var app = document.getElementById('open-app'), vlc = document.getElementById('open-vlc')
+      if (android) {
+        app.href = 'intent://' + url.host + url.pathname + url.search + '#Intent;scheme=' + url.protocol.replace(':', '') + ';type=video/*;end'
+        vlc.href = 'vlc://' + url.href
+      } else if (ios) {
+        app.hidden = true
+        vlc.href = 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(url.href)
+      } else {
+        app.textContent = 'Download the file'; app.setAttribute('download', '')
+        vlc.hidden = true
+        var tip = document.createElement('p'); tip.className = 'muted small'
+        tip.textContent = 'On a computer: in VLC choose Media → Open Network Stream and paste ' + url.href
+        box2.appendChild(tip)
+      }
+      box2.hidden = false
+    }
+    p.addEventListener('error', failed)
+    // Some browsers "play" an unsupported video as sound only: no picture after it starts
+    p.addEventListener('playing', function () {
+      setTimeout(function () { if (!p.videoWidth && p.readyState >= 2) failed() }, 1500)
+    })
+  }
 })()

@@ -391,6 +391,7 @@ const ICON = {
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5.5v13L9 12zM5 5.5h2v13H5z" fill="currentColor"/></svg>',
   next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5.5v13L15 12zM17 5.5h2v13h-2z" fill="currentColor"/></svg>',
   bookmark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   bookmarked: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
@@ -1055,17 +1056,25 @@ app.get('/item/:id/view/:idx', async (req, res) => {
     ].slice(0, 20).map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang && t.lang !== 'und' ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
     // Next file of the same kind, for "next episode"
     const same = indexed(files).filter(r => r.k === k && !r.f.missing).sort(byPath)
-    const next = same[same.findIndex(r => r.idx === idx) + 1]
-    const nextBtn = next ? `<a class="btn small" id="next-link" href="/item/${item.id}/view/${next.idx}">${ICON.next} Next</a>` : ''
+    const at = same.findIndex(r => r.idx === idx)
+    const next = same[at + 1]
+    const prev = at > 0 ? same[at - 1] : null
+    const controls = `<div class="player-tools">
+      ${prev ? `<a class="tool" href="/item/${item.id}/view/${prev.idx}" title="Previous" aria-label="Previous">${ICON.prev}</a>` : ''}
+      <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
+      ${next ? `<a class="tool" id="next-link" href="/item/${item.id}/view/${next.idx}" title="Next (N)" aria-label="Next">${ICON.next}<span>Next</span></a>` : ''}</div>`
     const start = fp.dur && fp.pos / fp.dur < 0.95 ? fp.pos : 0
-    const attrs = `id="player" controls autoplay preload="auto" src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${start}"${next ? ` data-next="/item/${item.id}/view/${next.idx}" data-next-title="${esc(path.basename(next.f.name, path.extname(next.f.name)))}"` : ''}`
+    const attrs = `id="player" controls autoplay preload="auto" src="${src}" data-id="${item.id}" data-idx="${idx}" data-start="${start}" data-title="${esc(name)}" data-show="${esc(item.title)}" data-art="${esc(coverUrl(item) || '')}"${prev ? ` data-prev="/item/${item.id}/view/${prev.idx}"` : ''}${next ? ` data-next="/item/${item.id}/view/${next.idx}" data-next-title="${esc(path.basename(next.f.name, path.extname(next.f.name)))}"` : ''}`
     const note = [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
       ext(f.name) === 'mkv' ? 'MKV only plays if your browser supports the codecs inside (H.264/AAC usually work).' : ''].filter(Boolean).join(' ')
     const body = k === 'video'
-      ? `<div class="stage"><video ${attrs}>${tracks}</video><div id="upnext" class="upnext" hidden></div></div>`
+      ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video><div id="upnext" class="upnext" hidden></div>
+         <div id="cant-play" class="cant-play" hidden><p><b>This device can’t play this file.</b></p><p class="muted small">It’s probably an MKV or a codec the browser doesn’t support. Open it in VLC or another video app instead:</p>
+           <div class="btns"><a class="btn primary" id="open-app" href="${src}">Open in another app</a><a class="btn" id="open-vlc" href="${src}">Open in VLC</a></div>
+           <p class="muted small">No VLC? It’s free in the App Store / Play Store.</p></div></div>`
       : `<div class="stage audio-stage"><div class="album-art">${coverUrl(item) ? `<img src="${esc(coverUrl(item))}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(name)}</span></div>`}</div>
          <audio ${attrs}>${tracks}</audio><div id="upnext" class="upnext" hidden></div></div>`
-    return res.send(page(name, bar(nextBtn) + body + (note ? `<p class="player-note">${note}</p>` : ''),
+    return res.send(page(name, bar(controls) + body + (note ? `<p class="player-note">${note}</p>` : ''),
       { bare: true, cls: 'theater', scripts: ['/static/progress.js', '/static/player.js'] }))
   }
 

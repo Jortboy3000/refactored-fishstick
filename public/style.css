@@ -367,3 +367,21 @@ details.panel summary { cursor: pointer; padding: 12px 0 4px; }
 .add-pane .drop input[type=file] { display: block; width: 100%; margin-top: 8px; padding: 22px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg3, #1b1b22); }
 button.wide { width: 100%; margin-top: 8px; }
 @media (min-width: 761px) { button.wide { width: auto; min-width: 160px; } }
+
+/* Player controls (prev / speed / next) and the "can't play" box */
+.stage { height: 100vh; height: 100dvh; }
+.player-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.player-tools .tool { display: inline-flex; align-items: center; gap: 6px; min-width: 40px; height: 40px; padding: 0 10px; justify-content: center; border-radius: 8px; background: rgba(255,255,255,.12); color: #fff; border: 0; font: inherit; font-weight: 700; font-size: .9rem; cursor: pointer; }
+.player-tools .tool:hover { background: rgba(255,255,255,.22); }
+.player-tools .tool svg { width: 18px; height: 18px; }
+.player-tools .speed { min-width: 52px; }
+.cant-play { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; padding: 24px; background: rgba(0,0,0,.88); }
+.cant-play .btns { justify-content: center; margin: 12px 0; }
+.cant-play[hidden], .cant-play [hidden] { display: none; }
+@media (max-width: 760px) {
+  .player-bar { gap: 10px; padding: 10px 12px; }
+  .player-title { font-size: .9rem; text-align: left; }
+  .player-tools .tool span { display: none; }
+  .upnext { left: 12px; right: 12px; bottom: 80px; max-width: none; }
+  .player-note { bottom: auto; top: 60px; padding: 0 12px; }
+}
