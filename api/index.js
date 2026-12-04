@@ -35,8 +35,13 @@ function buildRatings () {
   }
 }
 
+// Vercel adds its own res.redirect, res.send, res.json and res.status to each response. They hide
+// Express's own, and Vercel's redirect answers 307, which makes the browser send a form again to
+// the page it's sent on to ("Cannot POST /"). Take them off so Express's are used.
+const VERCEL_HELPERS = ['redirect', 'send', 'json', 'status']
+
 export default function handler (req, res) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') console.log('Form:', req.method, req.url, req.headers['x-matched-path'] || '', req.headers['content-type'] || '')
+  for (const k of VERCEL_HELPERS) if (Object.hasOwn(res, k)) delete res[k]
   buildRatings()
   res.on('finish', () => waitUntil(store.soon()))
   return app(req, res)
