@@ -6,7 +6,9 @@
     "api/index.js": {
       "maxDuration": 60,
       "includeFiles": "{public/**,node_modules/hls.js/dist/**,node_modules/epubjs/dist/**,node_modules/jszip/dist/**}"
-    }
+    },
+    "api/imdb-build.js": { "maxDuration": 300 }
   },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
+  "crons": [{ "path": "/api/imdb-build", "schedule": "23 4 * * 1" }],
+  "rewrites": [{ "source": "/((?!api/imdb-build).*)", "destination": "/api" }]
 }

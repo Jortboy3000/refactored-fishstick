@@ -73,8 +73,8 @@ async function tsv (name, onRow) {
   }
 }
 
-async function build () {
-  state = 'building'
+// Download IMDb's files and boil them down: { v, builtAt, titles }
+export async function buildData () {
   console.log('IMDb: downloading ratings…')
   const ratings = new Map()
   await tsv('title.ratings', ([id, rating, votes]) => { if (Number(votes) >= MIN_VOTES) ratings.set(id, [Number(rating), Number(votes)]) })
@@ -86,11 +86,17 @@ async function build () {
     const n = v => (v === '\\N' ? null : v)
     titles.push([id, Number(n(start)) || null, r[0], r[1], type, Number(n(runtime)) || null, n(genres) || '', primary, original !== primary ? original : '', adult === '1' ? 1 : 0])
   })
-  const data = { v: VERSION, builtAt: Date.now(), titles }
+  console.log(`IMDb: ${titles.length} titles indexed`)
+  return { v: VERSION, builtAt: Date.now(), titles }
+}
+
+async function build () {
+  state = 'building'
+  const data = await buildData()
   fs.writeFileSync(file + '.tmp', JSON.stringify(data))
   fs.renameSync(file + '.tmp', file)
   setIndex(data)
-  console.log(`IMDb: ready, ${titles.length} titles indexed`)
+  console.log(`IMDb: ready, ${data.titles.length} titles indexed`)
 }
 
 let building = null
@@ -100,11 +106,12 @@ export function refresh () {
   return building
 }
 
-export function init (dataDir) {
+// build: false on the web version, where the index is built on a schedule and handed over with load()
+export function init (dataDir, { build = true } = {}) {
   file = path.join(dataDir, 'imdb.json')
   overrideFile = path.join(dataDir, 'imdb-overrides.json')
   try { overrides = JSON.parse(fs.readFileSync(overrideFile, 'utf8')) } catch {}
-  if (process.env.IMDB === 'off') return
+  if (process.env.IMDB === 'off' || !build) return
   state = 'loading'
   // Load the saved index off the main path, then refresh it if it's a week old
   setTimeout(() => {
@@ -113,6 +120,9 @@ export function init (dataDir) {
     setInterval(() => { if (Date.now() - builtAt > MAX_AGE) refresh() }, 6 * 3600_000).unref()
   }, 100)
 }
+
+// An index built elsewhere (the web version gets it from its Blob store)
+export function load (data) { if (data?.titles?.length) setIndex(data) }
 
 export const status = () => ({ state, builtAt, count: byId?.size || 0, error: lastError })
 

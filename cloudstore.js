@@ -7,6 +7,7 @@
 // Only used on Vercel (see api/index.js); Stream on your computer never loads it.
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 const PREFIX = 'data/'
 const SKIP = /^(cache|torrents|uploads|art|subs)\//
@@ -104,3 +105,19 @@ export function soon (ms = 2500) {
   if (!timer) timer = new Promise(resolve => setTimeout(() => { timer = null; save().then(resolve, resolve) }, ms))
   return timer
 }
+
+// Whole files kept in the store outside the data folder (the IMDb index)
+const store = async () => blob || (process.env.BLOB_READ_WRITE_TOKEN ? (blob = await import('@vercel/blob')) : null)
+export async function getFile (pathname) {
+  const b = await store()
+  if (!b) return null
+  const got = await b.get(pathname, { access: 'private', useCache: false }).catch(() => null)
+  return got?.stream ? Buffer.from(await new Response(got.stream).arrayBuffer()) : null
+}
+export async function putFile (pathname, body, contentType = 'application/octet-stream') {
+  const b = await store()
+  if (!b) throw new Error('No Blob store connected')
+  await b.put(pathname, body, { access: 'private', allowOverwrite: true, addRandomSuffix: false, contentType, cacheControlMaxAge: 60 })
+}
+// A key only this deployment can make (from its PASSWORD), for its own background jobs
+export const jobKey = name => crypto.createHmac('sha256', crypto.createHash('sha256').update('stream-web:' + (process.env.PASSWORD || '')).digest()).update('job:' + name).digest('hex').slice(0, 32)

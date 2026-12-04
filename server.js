@@ -61,7 +61,7 @@ function checkPassword (pw) {
   return crypto.timingSafeEqual(crypto.scryptSync(pw, Buffer.from(salt, 'hex'), 32), Buffer.from(hex, 'hex'))
 }
 const saveNetwork = () => fs.writeFileSync(NETWORK, JSON.stringify(network))
-if (!CLOUD) imdb.init(DATA)
+imdb.init(DATA, { build: !CLOUD }) // the web version's index comes from its Blob store (api/index.js)
 // Secrets that have to be the same on every copy of the web version (it runs several at once)
 const STABLE = CLOUD ? crypto.createHash('sha256').update('stream-web:' + ENV_PASSWORD).digest() : crypto.randomBytes(32)
 const sign = v => crypto.createHmac('sha256', STABLE).update(String(v)).digest('hex').slice(0, 32)
