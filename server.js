@@ -3413,7 +3413,14 @@ function listen () {
         console.log('  To use it on your phone, open the Phone page.')
       }
     })
-    server.on('error', e => { console.log(`Couldn't start on port ${PORT}: ${e.message}`); if (e.code === 'EADDRINUSE') process.exit(1) })
+    server.on('error', e => {
+      if (e.code !== 'EADDRINUSE') return console.log(`Couldn't start on port ${PORT}: ${e.message}`)
+      console.log(`\nStream is already running (in another window, or it started with Windows).`)
+      console.log(`Open http://localhost:${PORT} in your browser. To restart it, close the other window first`)
+      console.log(`(or end "Node.js JavaScript Runtime" in Task Manager), then start Stream again.`)
+      console.log(`If Stream isn't running, another program is using port ${PORT}: start Stream with PORT=8091.\n`)
+      process.exit(1)
+    })
   }
   if (!server) return start()
   // Switching phone access on/off: stop listening and start again on the new address.
