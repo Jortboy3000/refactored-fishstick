@@ -21,6 +21,7 @@ import * as localname from './localname.js'
 import * as tailscale from './tailscale.js'
 import { parseEp, epLabel, epCompare, showKey } from './episodes.js'
 import * as finder from './search.js'
+import * as transcode from './transcode.js'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data')
@@ -143,7 +144,7 @@ function addItem (fields) {
 
 // ------------------------------------------------------------------ file kinds
 const MIME = {
-  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg', mov: 'video/mp4',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/webm', ogv: 'video/ogg', mov: 'video/mp4', avi: 'video/x-msvideo', wmv: 'video/x-ms-wmv', flv: 'video/x-flv', mpg: 'video/mpeg', mpeg: 'video/mpeg', m2ts: 'video/mp2t', mts: 'video/mp2t', vob: 'video/mpeg', '3gp': 'video/3gpp', divx: 'video/x-msvideo',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav',
   pdf: 'application/pdf', epub: 'application/epub+zip', txt: 'text/plain; charset=utf-8',
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
@@ -152,7 +153,7 @@ const MIME = {
 const ext = name => path.extname(name).slice(1).toLowerCase()
 function kind (name) {
   const e = ext(name)
-  if (['mp4', 'm4v', 'webm', 'mkv', 'ogv', 'mov'].includes(e)) return 'video'
+  if (['mp4', 'm4v', 'webm', 'mkv', 'ogv', 'mov', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'm2ts', 'mts', 'vob', '3gp', 'divx'].includes(e)) return 'video'
   if (['mp3', 'm4a', 'm4b', 'aac', 'ogg', 'opus', 'flac', 'wav'].includes(e)) return 'audio'
   if (e === 'pdf') return 'pdf'
   if (e === 'epub') return 'epub'
@@ -588,6 +589,7 @@ app.use((req, res, next) => {
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
+app.use('/vendor/hls.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/hls.js/dist/hls.light.min.js')))
 app.use('/vendor/epub.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/epubjs/dist/epub.min.js')))
 app.use('/vendor/jszip.min.js', (req, res) => res.sendFile(path.join(ROOT, 'node_modules/jszip/dist/jszip.min.js')))
 
@@ -751,7 +753,7 @@ app.get('/add', (req, res) => {
   const panes = {
     upload: `<p class="hint">Send videos, music or ebooks from this device. They're stored in Stream's <code>data/uploads</code> folder.</p>
       <form method="post" action="/upload" enctype="multipart/form-data">${csrfField}
-        <label class="drop">Choose files<input type="file" name="files" multiple required accept="video/*,audio/*,.mkv,.epub,.pdf,.cbz,.cbr,.txt,.m4b"></label>
+        <label class="drop">Choose files<input type="file" name="files" multiple required accept="video/*,audio/*,.mkv,.avi,.wmv,.m2ts,.epub,.pdf,.cbz,.cbr,.txt,.m4b"></label>
         <details class="more"><summary>More options</summary><div class="row"><label>Title <small>(optional)</small><input name="title"></label>${typeSel}</div></details>
         <button class="primary wide">Upload</button></form>`,
     folders: `<p class="hint">Add a folder on the computer Stream runs on. Each subfolder becomes one item, like an album or a series; loose files become their own items. Files play straight from disk and are never changed.</p>
@@ -1259,6 +1261,29 @@ app.get('/item/:id/play', async (req, res) => {
     </div></div></section>`, { scripts: ['/static/progress.js', '/static/playlist.js'] }))
 })
 
+// Where ffmpeg reads a file from: straight off disk, or through our own stream URL
+function ffInput (item, files, idx) {
+  const local = item.origin === 'folder' || item.origin === 'upload'
+  const f = files[idx]
+  return {
+    key: `${item.id}/${idx}`,
+    local,
+    ext: ext(f.name),
+    input: local ? path.join(item.dir, f.path) : item.origin === 'remote' && f.url ? f.url : `http://${selfHost.includes(':') ? `[${selfHost}]` : selfHost}:${PORT}/stream/${encodeURIComponent(item.id)}/${idx}`,
+    headers: local || (item.origin === 'remote' && f.url) ? null : { 'X-Internal': INTERNAL }
+  }
+}
+
+// Can the browser play it as is? Asks ffprobe (cached); gives up quietly after a few seconds
+async function playCompat (item, files, idx) {
+  if (kind(files[idx].name) !== 'video' || item.live) return 'yes'
+  const src = ffInput(item, files, idx)
+  try {
+    const info = await Promise.race([transcode.probe(src), new Promise((resolve, reject) => setTimeout(() => reject(new Error('slow')), 4000))])
+    return transcode.compat(info, src.ext)
+  } catch { return 'unknown' }
+}
+
 // Everything the player needs for one file; also sent as JSON when the next episode
 // loads in place (so fullscreen and the "allowed to play" state carry over)
 function playInfo (item, files, idx) {
@@ -1299,10 +1324,43 @@ function playInfo (item, files, idx) {
     prev: prev ? `/item/${item.id}/view/${prev.idx}` : '',
     next,
     intro: intro ? { start: intro.start, end: intro.end } : null,
+    hls: k === 'video' && !item.live ? `/hls/${item.id}/${idx}/index.m3u8` : '',
     note: [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
-      ext(f.name) === 'mkv' ? 'MKV only plays if your browser supports the codecs inside (H.264/AAC usually work).' : ''].filter(Boolean).join(' ')
+      ''].filter(Boolean).join(' ')
   }
 }
+
+// Converted playback (see transcode.js): a playlist, then 6-second pieces made as they're asked for
+app.get('/hls/:id/:idx/index.m3u8', async (req, res) => {
+  const item = await loadItem(req, res, false)
+  if (!item) return
+  let files
+  try { files = await getFiles(item) } catch { return res.sendStatus(504) }
+  const idx = Number(req.params.idx)
+  if (!files[idx] || files[idx].missing || kind(files[idx].name) !== 'video') return res.sendStatus(404)
+  try {
+    const s = await transcode.session(ffInput(item, files, idx))
+    res.set({ 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store', 'X-Convert': transcode.describe(s) }).send(transcode.playlist(s))
+  } catch (err) {
+    res.status(500).type('text').send(err.message)
+  }
+})
+app.get('/hls/:id/:idx/:k.ts', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.sendStatus(404)
+  let files
+  try { files = await getFiles(item) } catch { return res.sendStatus(504) }
+  const idx = Number(req.params.idx); const k = Number(req.params.k)
+  if (!files[idx] || !Number.isInteger(k) || k < 0) return res.sendStatus(404)
+  try {
+    const s = await transcode.session(ffInput(item, files, idx))
+    if (k >= s.bounds.length - 1) return res.sendStatus(404)
+    const file = await transcode.segment(s, k)
+    res.set({ 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' }).sendFile(file)
+  } catch (err) {
+    res.status(500).type('text').send(err.message)
+  }
+})
 
 app.get('/api/play/:id/:idx', async (req, res) => {
   const item = find(req.params.id)
@@ -1312,7 +1370,7 @@ app.get('/api/play/:id/:idx', async (req, res) => {
   const idx = Number(req.params.idx)
   if (!files[idx] || !['video', 'audio'].includes(kind(files[idx].name))) return res.sendStatus(404)
   markOpened(item, idx)
-  res.json(playInfo(item, files, idx))
+  res.json({ ...playInfo(item, files, idx), compat: await playCompat(item, files, idx) })
 })
 
 // "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
@@ -1342,23 +1400,24 @@ app.get('/item/:id/view/:idx', async (req, res) => {
     <div class="player-title" id="player-title">${esc(heading)}</div>${extra || '<span></span>'}</div>`
 
   if (k === 'video' || k === 'audio') {
-    const info = playInfo(item, files, idx)
+    const info = { ...playInfo(item, files, idx), compat: await playCompat(item, files, idx) }
     const controls = `<div class="player-tools">
       <a class="tool" id="prev-link" href="${info.prev || '#'}" title="Previous" aria-label="Previous"${info.prev ? '' : ' hidden'}>${ICON.prev}</a>
       <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
       <a class="tool" id="next-link" href="${info.next?.url || '#'}" title="Next (N)" aria-label="Next"${info.next ? '' : ' hidden'}>${ICON.next}<span>Next</span></a></div>`
     const tracks = info.tracks.map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
-    const attrs = `id="player" controls autoplay preload="auto" src="${info.src}" data-info="${esc(JSON.stringify(info))}"`
+    const attrs = `id="player" controls autoplay preload="auto"${info.compat === 'no' || info.compat === 'hevc' ? '' : ` src="${info.src}"`} data-info="${esc(JSON.stringify(info))}"`
     const extras = `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
     const body = k === 'video'
       ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video>${extras}
-         <div id="cant-play" class="cant-play" hidden><p><b>This device can’t play this file.</b></p><p class="muted small">It’s probably an MKV or a codec the browser doesn’t support. Open it in VLC or another video app instead:</p>
+         <div id="converting" class="converting" hidden><span class="spinner"></span><span>Converting for this device…</span></div>
+         <div id="cant-play" class="cant-play" hidden><p><b>This device can’t play this file.</b></p><p class="muted small" id="cant-why">Converting it didn’t work either. Open it in VLC or another video app instead:</p>
            <div class="btns"><a class="btn primary" id="open-app" href="${info.src}">Open in another app</a><a class="btn" id="open-vlc" href="${info.src}">Open in VLC</a></div>
            <p class="muted small">No VLC? It’s free in the App Store / Play Store.</p></div></div>`
       : `<div class="stage audio-stage"><div class="album-art">${coverUrl(item) ? `<img src="${esc(coverUrl(item))}" alt="">` : `<div class="ph" style="--h:${hue(item.title)}"><span>${esc(name)}</span></div>`}</div>
          <audio ${attrs}>${tracks}</audio>${extras}</div>`
     return res.send(page(info.heading, bar(controls, info.heading) + body + `<p class="player-note" id="player-note"${info.note ? '' : ' hidden'}>${esc(info.note)}</p>`,
-      { bare: true, cls: 'theater', scripts: ['/static/progress.js', '/static/player.js'] }))
+      { bare: true, cls: 'theater', scripts: k === 'video' ? ['/vendor/hls.min.js', '/static/progress.js', '/static/player.js'] : ['/static/progress.js', '/static/player.js'] }))
   }
 
   markOpened(item, idx)
@@ -1865,6 +1924,7 @@ app.post('/phone/password', checkCsrf, onlyHere, (req, res) => {
 // ------------------------------------------------------------------ start
 // The subtitle maker reads local files directly and everything else through our own stream URL
 const selfHost = !ENV_HOST || ['0.0.0.0', '::', '127.0.0.1', 'localhost'].includes(ENV_HOST) ? '127.0.0.1' : ENV_HOST
+transcode.init(DATA)
 subs.init(DATA, {
   async resolve (id) {
     const item = await getItem(id).catch(() => null)

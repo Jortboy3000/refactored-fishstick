@@ -23,7 +23,8 @@ Close the app, then double-click `update-windows.bat` (or `update-mac.command`),
 
 ### Start it
 
-Needs [Node.js](https://nodejs.org) 22 or newer (the LTS download), and ffmpeg for subtitles.
+Needs [Node.js](https://nodejs.org) 22 or newer (the LTS download), and [ffmpeg](https://ffmpeg.org) for playing MKV/x265 files and for subtitles
+(Windows: `winget install ffmpeg`, Mac: `brew install ffmpeg`).
 
 **Easiest:** double-click `start-windows.bat` (Windows) or `start-mac.command` (Mac). The first
 time it installs everything (a few minutes), then opens the app in your browser.
@@ -221,7 +222,14 @@ Go to **Add**:
 **In the player:** Previous/Next episode buttons, a speed button (1×–2×, remembered), and
 lock-screen / headphone controls on phones. Turn your phone sideways to go fullscreen.
 Keys on a computer: Space play/pause, ←/→ skip 10 s, F fullscreen, N next.
-If a phone can't play a file (often MKV), the player offers **Open in VLC** or another app instead.
+
+**Videos the browser can't play** (MKV, x265/HEVC, AC3 or DTS sound, AVI, WMV…) are converted
+by ffmpeg while you watch, and you can still skip around. You'll see "Converting for this
+device…" for a second or two. If only the sound needs changing (most MKVs), the picture is
+copied as is, so it's light on the computer. Otherwise the picture is re-encoded to H.264. A
+modern PC handles 1080p in real time. On a slow computer, set `TRANSCODE_ENCODER` to use the
+graphics card: `h264_nvenc` (NVIDIA), `h264_qsv` (Intel) or `h264_amf` (AMD). If even that
+fails, the player offers **Open in VLC** or another app.
 
 **TV shows:** episodes play in season/episode order (it reads names like `S02E05`, `2x05`
 or `Season 2/05 - Title`). Finish an episode and the home page shows the next one under

@@ -390,6 +390,9 @@ button.wide { width: 100%; margin-top: 8px; }
 .cant-play { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; padding: 24px; background: rgba(0,0,0,.88); }
 .cant-play .btns { justify-content: center; margin: 12px 0; }
 .cant-play[hidden], .cant-play [hidden] { display: none; }
+.converting { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 12px; z-index: 3;
+  background: rgba(20,20,26,.85); border: 1px solid var(--line); border-radius: 999px; padding: 12px 20px; pointer-events: none; }
+.converting[hidden] { display: none; }
 @media (max-width: 760px) {
   .player-bar { gap: 10px; padding: 10px 12px; }
   .player-title { font-size: .9rem; text-align: left; }

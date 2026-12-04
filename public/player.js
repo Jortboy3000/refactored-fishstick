@@ -9,7 +9,7 @@
 
   p.addEventListener('loadedmetadata', function () {
     var start = info.start || 0
-    if (start > 5 && start < p.duration - 10) p.currentTime = start
+    if (start > 5 && start < p.duration - 10 && Math.abs(p.currentTime - start) > 3) p.currentTime = start
     lastTime = p.currentTime; ready = true
   })
   function send (force) {
@@ -77,17 +77,60 @@
       load(next)
     }).catch(function () { clearTimeout(fallback); location.href = n.url })
   }
+  // ---- Play as is, or convert on the server (HLS) when this browser can't play the file
+  var hls = null, mode = 'direct', failed = function () {}
+  function conv (on) { var c = $('converting'); if (c) c.hidden = !on }
+  function canHevc () {
+    try { return !!(p.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || p.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')) } catch (e) { return false }
+  }
+  function detach () {
+    if (hls) { try { hls.destroy() } catch (e) {} hls = null }
+  }
+  function attach () {
+    detach()
+    var c = info.compat
+    if (p.tagName === 'VIDEO' && info.hls && (c === 'no' || (c === 'hevc' && !canHevc()))) return convert()
+    mode = 'direct'
+    if (p.getAttribute('src') !== info.src) { p.src = info.src; p.load() }
+  }
+  function convert () {
+    detach()
+    mode = 'hls'
+    var cp = $('cant-play'); if (cp) cp.hidden = true
+    conv(true)
+    var at = p.currentTime > 1 ? p.currentTime : (info.start || 0)
+    if (window.Hls && Hls.isSupported()) {
+      var retried = false
+      hls = new Hls({ startPosition: at > 5 ? at : -1, enableWorker: false, maxBufferLength: 30, fragLoadingTimeOut: 90000, manifestLoadingTimeOut: 180000 })
+      hls.on(Hls.Events.ERROR, function (ev, d) {
+        if (!d.fatal) return
+        if (d.type === Hls.ErrorTypes.NETWORK_ERROR && !retried) { retried = true; hls.startLoad(); return }
+        if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !retried) { retried = true; hls.recoverMediaError(); return }
+        var why = d.response && d.response.text ? 'Converting didn’t work: ' + String(d.response.text).slice(0, 160) + '.' : 'Converting it didn’t work either.'
+        showCantPlay(why)
+      })
+      hls.loadSource(info.hls)
+      hls.attachMedia(p)
+      hls.on(Hls.Events.MANIFEST_PARSED, function () { var pr = p.play(); if (pr && pr.catch) pr.catch(function () {}) })
+    } else if (p.canPlayType('application/vnd.apple.mpegurl')) {
+      // iPhone Safari plays HLS itself
+      p.src = info.hls; p.load()
+      var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
+    } else {
+      showCantPlay('This browser can’t play converted video.')
+    }
+  }
+
   function load (next) {
     info = next; lastSent = 0; lastTime = 0; ready = false; introSkipped = false; skipFrom = null
     Array.prototype.slice.call(p.querySelectorAll('track')).forEach(function (t) { t.remove() })
-    p.src = next.src
     next.tracks.forEach(function (t, i) {
       var el = document.createElement('track'); el.kind = 'subtitles'; el.src = t.src; el.label = t.label
       if (t.lang) el.srclang = t.lang
       if (i === 0) el.default = true
       p.appendChild(el)
     })
-    p.load()
+    attach()
     var pr = p.play(); if (pr && pr.catch) pr.catch(function () {})
     try { history.replaceState(null, '', next.url) } catch (e) {}
     document.title = next.heading + ' · Stream'
@@ -207,30 +250,41 @@
 
     // The browser can't play it (often MKV with unsupported codecs): offer another app instead of a black screen
     var box2 = document.getElementById('cant-play')
-    var failed = function () {
+    var showCantPlay = function (why) {
       if (!box2 || !box2.hidden) return
-      var url = new URL(p.getAttribute('src'), location.href)
+      conv(false)
+      if (why) $('cant-why').textContent = why + ' Open it in VLC or another video app instead:'
+      var url = new URL(info.src, location.href)
       var android = /Android/i.test(navigator.userAgent), ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
       var app = document.getElementById('open-app'), vlc = document.getElementById('open-vlc')
+      app.href = url.href; vlc.href = url.href
       if (android) {
         app.href = 'intent://' + url.host + url.pathname + url.search + '#Intent;scheme=' + url.protocol.replace(':', '') + ';type=video/*;end'
         vlc.href = 'vlc://' + url.href
       } else if (ios) {
         app.hidden = true
         vlc.href = 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(url.href)
-      } else {
+      } else if (!box2.querySelector('.vlc-tip')) {
         app.textContent = 'Download the file'; app.setAttribute('download', '')
         vlc.hidden = true
-        var tip = document.createElement('p'); tip.className = 'muted small'
+        var tip = document.createElement('p'); tip.className = 'muted small vlc-tip'
         tip.textContent = 'On a computer: in VLC choose Media → Open Network Stream and paste ' + url.href
         box2.appendChild(tip)
       }
       box2.hidden = false
     }
-    p.addEventListener('error', failed)
+    // Playing as is failed: convert it, unless that's what already failed
+    failed = function () {
+      if (mode === 'direct' && info.hls) convert()
+      else if (mode !== 'hls') showCantPlay()
+    }
+    p.addEventListener('error', function () { if (mode === 'direct') failed() })
     // Some browsers "play" an unsupported video as sound only: no picture after it starts
     p.addEventListener('playing', function () {
-      setTimeout(function () { if (!p.videoWidth && p.readyState >= 2) failed() }, 1500)
+      conv(false)
+      setTimeout(function () { if (mode === 'direct' && !p.videoWidth && p.readyState >= 2) failed() }, 1500)
     })
   }
+  // Start: files the server says this browser can't play go straight to converting
+  if (p.tagName === 'VIDEO' && !p.getAttribute('src')) attach()
 })()
