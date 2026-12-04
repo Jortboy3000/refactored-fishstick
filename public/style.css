@@ -498,3 +498,15 @@ button.wide { width: 100%; margin-top: 8px; }
 .casting .btns { justify-content: center; }
 body.is-casting .player-bar { z-index: 26; opacity: 1 !important; pointer-events: auto !important; }
 body.is-casting .skip-btn, body.is-casting .upnext { display: none; }
+
+/* ---------- installed app: room for the notch and home bar, our own back button */
+.topbar { padding-top: max(12px, env(safe-area-inset-top)); padding-left: max(var(--pad), env(safe-area-inset-left)); padding-right: max(var(--pad), env(safe-area-inset-right)); }
+.player-bar { padding-top: max(12px, env(safe-area-inset-top)); padding-left: max(var(--pad), env(safe-area-inset-left)); padding-right: max(var(--pad), env(safe-area-inset-right)); }
+main { padding-bottom: env(safe-area-inset-bottom); }
+.app-back { display: inline-grid; place-items: center; width: 34px; height: 34px; margin-right: -8px; border-radius: 50%; background: rgba(255,255,255,.08); border: 0; color: inherit; cursor: pointer; flex: none; }
+.app-back[hidden] { display: none; }
+.app-back svg { width: 18px; height: 18px; }
+.install-now { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 6px 0 12px; }
+.install-now[hidden] { display: none; }
+.standalone body { -webkit-user-select: none; user-select: none; overscroll-behavior-y: none; }
+.standalone input, .standalone textarea, .standalone pre { -webkit-user-select: text; user-select: text; }

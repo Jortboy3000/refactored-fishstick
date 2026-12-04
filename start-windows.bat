@@ -10,6 +10,7 @@ if not exist data\firewall-asked (
   echo.> data\firewall-asked
   netsh advfirewall firewall show rule name="Stream (phone access)" >nul 2>nul || call allow-phone-windows.bat
 )
-start "" http://127.0.0.1:8090
+REM Started with Windows (autostart-windows.bat): don't open the browser
+if /i not "%~1"=="--background" start "" http://127.0.0.1:8090
 call npm start
 pause

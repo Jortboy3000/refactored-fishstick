@@ -209,3 +209,29 @@ document.querySelectorAll('[data-online]').forEach(function (sec) {
     var old = sec.querySelector('.loading'); if (old) old.textContent = 'Couldn’t reach the online sources.'
   })
 })
+
+// ---- Installed as an app (Add to Home Screen)
+;(function () {
+  var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true
+  if (standalone) {
+    document.documentElement.classList.add('standalone')
+    var note = document.getElementById('installed-note'); if (note) note.hidden = false
+    // No browser back button in the app: show our own when there's somewhere to go back to
+    var back = document.querySelector('.app-back')
+    if (back && history.length > 1 && location.pathname !== '/') { back.hidden = false; back.onclick = function () { history.back() } }
+  }
+  // Full install (and the "can't reach Stream" page) needs https or this computer
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(function () {})
+  var deferred = null, box = document.getElementById('install-now')
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault(); deferred = e
+    if (box && !standalone) box.hidden = false
+  })
+  var btn = document.getElementById('install-btn')
+  if (btn) btn.onclick = function () {
+    if (!deferred) return
+    deferred.prompt()
+    deferred.userChoice.then(function () { deferred = null; if (box) box.hidden = true })
+  }
+  window.addEventListener('appinstalled', function () { if (box) box.hidden = true })
+})()

@@ -513,11 +513,16 @@ const row = (title, items, more, opts = () => ({})) => items.length
   : ''
 
 const page = (title, body, { refresh, scripts = [], bare = false, nav = '', cls = '' } = {}) => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark"><meta name="csrf" content="${csrf}">
+<meta name="theme-color" content="#0b0b0f"><link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/favicon-32.png" sizes="32x32"><link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Stream">
 <title>${esc(title)} · Stream</title>${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}
 <link rel="stylesheet" href="/static/style.css"></head><body class="${cls}">
-${bare ? '' : `<header class="topbar"><a class="brand" href="/"><b>▶</b> Stream</a>
+${bare ? '' : `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream</a>
 <nav class="links">${[['', 'Home'], ['video', 'Movies & TV'], ['audio', 'Music'], ['book', 'Books']].map(([t, l]) =>
     `<a href="/${t ? '?type=' + t : ''}"${nav === (t || 'home') ? ' class="on"' : ''}>${l}</a>`).join('')}<a href="/list"${nav === 'list' ? ' class="on"' : ''}>My List</a><a href="/discover"${nav === 'discover' ? ' class="on"' : ''}>Discover</a></nav>
 <form class="find" action="/search" method="get" role="search">${ICON.search}<input name="q" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"><div id="suggest" class="suggest" role="listbox" hidden></div></form>
@@ -570,6 +575,39 @@ app.use((req, res, next) => {
 // Pages, scripts and data are sent compressed (much faster on a phone); video and pictures aren't affected
 app.use(compression())
 app.use('/static', express.static(path.join(ROOT, 'public')))
+
+// Installing Stream as an app on a phone or computer ("Add to Home Screen")
+app.get('/manifest.webmanifest', (req, res) => {
+  res.type('application/manifest+json').send(JSON.stringify({
+    name: 'Stream',
+    short_name: 'Stream',
+    description: 'Your movies, shows, music and books',
+    id: '/',
+    start_url: '/?from=app',
+    scope: '/',
+    display: 'standalone',
+    orientation: 'any',
+    background_color: '#0b0b0f',
+    theme_color: '#0b0b0f',
+    icons: [
+      { src: '/static/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/static/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/static/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    ],
+    shortcuts: [
+      { name: 'Continue watching', url: '/?from=app', icons: [{ src: '/static/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'My List', url: '/list', icons: [{ src: '/static/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'Search', url: '/search', icons: [{ src: '/static/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'Discover', url: '/discover', icons: [{ src: '/static/icons/icon-192.png', sizes: '192x192' }] }
+    ]
+  }))
+})
+// Only used over https (Tailscale) or on this computer: lets the app install fully and shows
+// a friendly page when the computer running Stream is off
+app.get('/sw.js', (req, res) => res.set({ 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }).sendFile(path.join(ROOT, 'public/sw.js')))
+app.get('/offline', (req, res) => res.send(page('Offline', `<div class="empty-hero"><h1>Can’t reach Stream</h1>
+  <p>The computer Stream runs on seems to be off, asleep, or on another network.</p>
+  <div class="btns" style="justify-content:center"><a class="btn primary" href="/">Try again</a></div></div>`, { nav: '' })))
 app.use(express.urlencoded({ extended: false, limit: '512kb' }))
 
 // Password for other devices (set on the Phone page, or PASSWORD=...). This computer itself never needs it.
@@ -579,7 +617,10 @@ const tokenHash = t => crypto.createHash('sha256').update(String(t)).digest('hex
 const sessions = new Set((() => { try { return JSON.parse(fs.readFileSync(SESSIONS, 'utf8')) } catch { return [] } })())
 const saveSessions = () => fs.writeFileSync(SESSIONS, JSON.stringify([...sessions]))
 const INTERNAL = crypto.randomBytes(24).toString('hex') // lets the subtitle maker (ffmpeg) read streams
-const internal = req => isLoopback(req.socket.remoteAddress) && typeof req.headers['x-internal'] === 'string' && sameSecret(req.headers['x-internal'], INTERNAL)
+// "On this computer": a direct connection from this machine. Requests passed on by a proxy
+// running here (like Tailscale's HTTPS) come from other devices, so they don't count.
+const fromHere = req => isLoopback(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'] && !req.headers['x-forwarded-proto']
+const internal = req => fromHere(req) && typeof req.headers['x-internal'] === 'string' && sameSecret(req.headers['x-internal'], INTERNAL)
 const loginFails = new Map()
 const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p.length === 2))
 const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest())
@@ -600,7 +641,7 @@ app.post('/login', (req, res) => {
   res.set('Set-Cookie', `ts_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`).redirect('/')
 })
 app.use((req, res, next) => {
-  if (!hasPassword() || isLoopback(req.socket.remoteAddress) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req) || req.cast) return next()
+  if (!hasPassword() || fromHere(req) || sessions.has(tokenHash(cookie(req).ts_session)) || internal(req) || req.cast) return next()
   if (req.method === 'GET' && req.accepts('html')) return res.redirect('/login')
   res.status(401).end()
 })
@@ -759,7 +800,7 @@ app.get('/', (req, res) => {
 app.get('/add', (req, res) => {
   // One task at a time. On this computer, folders come first; on a phone, uploading does.
   const TABS = [['upload', 'Upload'], ['folders', 'Folders'], ['torrent', 'Torrent'], ['import', 'From a site']]
-  const tab = TABS.some(([k]) => k === req.query.tab) ? req.query.tab : isLoopback(req.socket.remoteAddress) ? 'folders' : 'upload'
+  const tab = TABS.some(([k]) => k === req.query.tab) ? req.query.tab : fromHere(req) ? 'folders' : 'upload'
   const tabs = `<nav class="add-tabs" aria-label="Ways to add">${TABS.map(([k, l]) => `<a href="/add?tab=${k}"${k === tab ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`
   const typeSel = `<label>Type<select name="type">${typeOptions('auto')}</select></label>`
   const folderRows = folders.map(f => `<li><span>${esc(f)}</span><span class="row-actions">
@@ -1946,13 +1987,33 @@ artworkSoon()
 const qr = url => QRCode.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
 app.get('/phone', async (req, res) => {
   const urls = lanOn() ? [`http://${localname.hostName()}:${PORT}`, ...lanUrls()] : []
-  const here = isLoopback(req.socket.remoteAddress)
+  const here = fromHere(req)
   const msg = { on: 'Phone access is on.', off: 'Phone access is off.', pw: hasPassword() ? 'Password saved. Other devices need to log in again.' : 'Password removed.' }[req.query.done] || ''
   const codes = await Promise.all(urls.map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
   const fixed = !!ENV_HOST
   const ts = lanOn() ? await tailscale.info() : null
   const tsUrls = ts?.running ? [...new Set([ts.name, ...ts.ips].filter(Boolean))].map(h => `http://${h}:${PORT}`) : []
   const tsCodes = await Promise.all(tsUrls.slice(0, 1).map(async u => `<div class="qr-card"><div class="qr">${await qr(u)}</div><a href="${esc(u)}">${esc(u.replace('http://', ''))}</a></div>`))
+  const https = ts?.running ? await tailscale.serveStatus(PORT).catch(() => ({ on: false })) : { on: false }
+  const httpsCode = https.on ? `<div class="qr-card"><div class="qr">${await qr(https.url)}</div><a href="${esc(https.url)}">${esc(https.url.replace('https://', ''))}</a></div>` : ''
+  const httpsMsg = { https: 'Secure address is on.', nohttps: 'Secure address is off.' }[req.query.done] || ''
+  const httpsErr = String(req.query.err || '').slice(0, 300); const httpsLink = /^https:\/\/login\.tailscale\.com\/[\w/?=&.-]+$/.test(String(req.query.link || '')) ? String(req.query.link) : ''
+  const httpsPart = !ts?.running ? '' : `<h3 id="https">Secure address (https)</h3>
+    ${httpsMsg ? `<p class="note">${esc(httpsMsg)}</p>` : ''}${httpsErr ? `<p class="error">${esc(httpsErr)}${httpsLink ? ` <a href="${esc(httpsLink)}" target="_blank" rel="noopener">Turn it on here</a>, then try again.` : ''}</p>` : ''}
+    ${https.on
+      ? `<p>Open this on your phone (with Tailscale on) to <b>install Stream as a full app</b>, at home or away:</p><div class="qr-list">${httpsCode}</div>
+         <p class="muted small">Only your own Tailscale devices can open it. The password, if you set one, still applies.</p>
+         ${here ? `<form method="post" action="/phone/https">${csrfField}<input type="hidden" name="on" value="0"><button class="ghost small">Turn the secure address off</button></form>` : ''}`
+      : `<p class="muted small">Android only installs Stream as a full-screen app from an https address. Tailscale can give this computer one, free, that only your devices can open.</p>
+         ${here ? `<form method="post" action="/phone/https">${csrfField}<input type="hidden" name="on" value="1"><button class="ghost">Turn on a secure address</button></form>` : '<p class="muted small">Turn it on from the computer Stream runs on.</p>'}`}`
+  const installHelp = `<h2 id="install">Install it as an app</h2>
+    <div id="install-now" class="install-now" hidden><button type="button" class="btn primary" id="install-btn">${ICON.plus} Install Stream</button><span class="muted small">Adds Stream to your home screen or apps, opening full screen.</span></div>
+    <p id="installed-note" class="note" hidden>You’re using the installed app.</p>
+    <ul class="help">
+      <li><b>iPhone or iPad (Safari):</b> tap Share <span class="muted">(the square with an arrow)</span>, then <b>Add to Home Screen</b>. It opens full screen like an app.</li>
+      <li><b>Android (Chrome):</b> tap <b>⋮</b>, then <b>Add to Home screen</b>. From an http:// address it’s a shortcut that opens in Chrome; for a proper full-screen app, use the secure https address under “Away from home”.</li>
+      <li><b>Computer (Chrome or Edge):</b> the install icon at the right end of the address bar, or menu → <b>Install Stream</b>.</li>
+    </ul>`
   const away = !lanOn() ? '' : `<h2 id="tailscale">Away from home</h2>
     ${ts.running
       ? `<p>Tailscale is on. On your phone, open the Tailscale app (signed in with the same account), then go to:</p>
@@ -1973,7 +2034,7 @@ app.get('/phone', async (req, res) => {
       ? `${urls.length > 1 ? `<p>On your phone, on the <b>same Wi-Fi</b>, type this into the browser:</p><p><b class="big-addr">${esc(urls[0].replace('http://', ''))}</b></p>
            <p class="muted small">If that name doesn't open (some Android phones don't support it), scan a code instead — point the camera at it.</p>
            <div class="qr-list">${codes.slice(1).join('')}</div>
-           <p class="muted small">Tip: in the phone's browser use “Add to Home Screen” to get an app icon.</p>`
+`
          : '<p>Phone access is on, but this computer doesn’t seem to be on a home network right now.</p>'}`
       : '<p>Right now Stream only opens on this computer. Turn on phone access to watch on your phone, tablet or TV browser. Only devices on your home network can connect; the internet can’t.</p>'}
     ${fixed
@@ -1986,6 +2047,7 @@ app.get('/phone', async (req, res) => {
           </form>`
         : `<p class="muted">Change these settings on the computer Stream runs on.</p>
            ${hasPassword() ? `<form method="post" action="/logout">${csrfField}<button class="ghost">Log out on this device</button></form>` : ''}`}
+    ${installHelp}
     ${here && !ENV_PASSWORD ? `<details class="panel"><summary>${hasPassword() ? 'Password: on' : 'Password (optional, off)'}</summary>
         <p class="muted small">Without one, anyone on your Wi-Fi can open Stream. With one, other devices ask for it once; this computer never does.</p>
         <form method="post" action="/phone/password">${csrfField}<label>${hasPassword() ? 'New password' : 'Password'}<input type="password" name="password" minlength="4" required autocomplete="new-password"></label>
@@ -1999,10 +2061,10 @@ app.get('/phone', async (req, res) => {
       <li><b>Windows:</b> your Wi-Fi must be a <b>Private</b> network: Settings → Network &amp; internet → Wi-Fi → your network → Private network.</li>
       <li><b>Mac:</b> if it asks whether node may accept incoming connections, choose Allow.</li>
       <li>Some routers keep devices apart (“guest network” or “AP/client isolation”). Use the main Wi-Fi.</li></ul>` : ''}
-    ${away}
+    ${away}${httpsPart}
   </div>`, { nav: 'phone' }))
 })
-const onlyHere = (req, res, next) => (isLoopback(req.socket.remoteAddress) ? next() : res.status(403).send(errorPage('Change this on the computer Stream runs on.', '/phone')))
+const onlyHere = (req, res, next) => (fromHere(req) ? next() : res.status(403).send(errorPage('Change this on the computer Stream runs on.', '/phone')))
 app.post('/phone', checkCsrf, onlyHere, (req, res) => {
   if (ENV_HOST) return res.redirect('/phone')
   const on = req.body.lan === '1'
@@ -2010,6 +2072,15 @@ app.post('/phone', checkCsrf, onlyHere, (req, res) => {
   saveNetwork()
   res.set('Connection', 'close').redirect(303, '/phone?done=' + (on ? 'on' : 'off'))
   res.on('finish', () => setTimeout(listen, 200))
+})
+app.post('/phone/https', checkCsrf, onlyHere, async (req, res) => {
+  try {
+    if (req.body.on === '1') await tailscale.serveOn(PORT)
+    else await tailscale.serveOff()
+    res.redirect(303, '/phone?done=' + (req.body.on === '1' ? 'https' : 'nohttps') + '#https')
+  } catch (err) {
+    res.redirect(303, `/phone?err=${encodeURIComponent(err.message)}${err.link ? '&link=' + encodeURIComponent(err.link) : ''}#https`)
+  }
 })
 app.post('/phone/password', checkCsrf, onlyHere, (req, res) => {
   if (ENV_PASSWORD) return res.redirect(303, '/phone')
@@ -2065,7 +2136,12 @@ function listen () {
         localname.start(process.env.NAME || 'stream')
         console.log(`  On your phone (same Wi-Fi): http://${localname.hostName()}:${PORT}`)
         for (const u of lanUrls()) console.log(`  or: ${u}`)
-        tailscale.info().then(t => { if (t.running) console.log(`  Away from home (Tailscale): http://${t.name || t.ips[0]}:${PORT}`) })
+        tailscale.info().then(async t => {
+          if (!t.running) return
+          console.log(`  Away from home (Tailscale): http://${t.name || t.ips[0]}:${PORT}`)
+          const h = await tailscale.serveStatus(PORT).catch(() => ({}))
+          if (h.on) console.log(`  Secure address (Tailscale): ${h.url}`)
+        })
       } else {
         localname.stop()
         console.log('  To use it on your phone, open the Phone page.')

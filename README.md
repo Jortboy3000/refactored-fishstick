@@ -37,6 +37,10 @@ Or from a terminal in this folder:
 Then open http://127.0.0.1:8090 in your browser. Use `PORT=9000 npm start` for a
 different port.
 
+**Start with Windows:** double-click `autostart-windows.bat` once. Stream then starts quietly
+(minimised, no browser window) every time you log in, so it's always ready for your phone.
+Double-click it again to turn that off.
+
 ### Use it on your phone, tablet or TV
 
 On your phone, on the same Wi-Fi, open the browser and go to **`stream.local:8090`**.
@@ -45,7 +49,7 @@ On your phone, on the same Wi-Fi, open the browser and go to **`stream.local:809
   through the firewall. If you said no, run `allow-phone-windows.bat` later.
 - Some Android phones don't understand `.local` names. In that case click **Phone** on the PC and scan
   the QR code, or type the number it shows (like `192.168.1.20:8090`).
-- In the phone's browser, "Add to Home Screen" gives you an app icon.
+- Install it as an app: see below.
 
 Only devices on your home network can connect, never the internet. There's no password unless you
 add one on the Phone page; you can also switch phone access off there.
@@ -63,6 +67,21 @@ your own devices. You don't need to change anything on your router.
 
 Only devices signed in to your Tailscale account can reach it. Streaming video over mobile data uses
 your data plan.
+
+**Secure address (optional):** on the Phone page, on the PC, click **Turn on a secure address**.
+It uses `tailscale serve` to give you `https://my-pc.tail1234.ts.net` (no port number). On Android
+that gives a proper full-screen app when installed. If Tailscale says HTTPS isn't enabled for your
+account yet, the page shows the link to switch it on (one click in the Tailscale admin page).
+
+### Install it as an app
+
+- **iPhone / iPad (Safari):** Share → **Add to Home Screen**. Opens full screen, with its own icon.
+- **Android (Chrome):** menu ⋮ → **Add to Home screen** (or **Install app**). From the secure
+  `https://` address it installs as a real app; from a plain `http://` address it's a shortcut.
+- **PC (Chrome / Edge):** the install icon at the right of the address bar.
+
+Long-press the icon for shortcuts to Continue watching, My List, Search and Discover. If the PC
+is off, the app shows a "Can't reach Stream" page instead of an error.
 
 (`HOST=127.0.0.1` or `HOST=0.0.0.0` and `PASSWORD=...` when starting still work and override the Phone page.)
 
