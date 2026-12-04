@@ -786,3 +786,13 @@ body.kids .home-stats { display: none; }
 .timeup { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(5,5,10,.88); backdrop-filter: blur(6px); }
 .timeup-box { max-width: 440px; text-align: center; background: var(--bg2); border: 1px solid var(--line); border-radius: 18px; padding: 28px 22px; }
 .timeup-box h2 { margin: 0 0 6px; }
+
+/* Season picker on a show's page */
+.season-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 4px 0 12px; padding-bottom: 2px; }
+.season-tabs::-webkit-scrollbar { display: none; }
+.season-tabs a { flex: none; font-size: .85rem; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.08); color: #ddd; text-decoration: none; white-space: nowrap; }
+.season-tabs a:hover { background: rgba(255,255,255,.14); }
+.season-tabs a.on { background: #fff; color: #111; border-color: #fff; }
+.season-tabs .count { font-weight: 500; opacity: .6; margin-left: 2px; }
+#eps { scroll-margin-top: 130px; }
+.season-tabs a.on .count { color: #111; background: rgba(0,0,0,.1); }

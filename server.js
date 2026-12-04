@@ -1072,7 +1072,9 @@ function knownPaths (item) {
 }
 
 // The videos of an item in watching order: season, episode, then name
-const videoRows = paths => paths.map((p, idx) => ({ path: p, idx, ep: parseEp(p) })).filter(r => kind(r.path) === 'video').sort(epCompare)
+// Files inside one download: their numbers can only be episodes, so looser names count ("Show - 005", "Part 3")
+const epOf = p => parseEp(p, { loose: true })
+const videoRows = paths => paths.map((p, idx) => ({ path: p, idx, ep: epOf(p) })).filter(r => kind(r.path) === 'video').sort(epCompare)
 
 // Another download of the same show with the following episode ("Show S01E03" after "Show S01E02")
 function nextItemEp (item) {
@@ -1110,7 +1112,7 @@ function continueItems () {
     if (!item || !f || !allowed(item)) continue
     const paths = knownPaths(item)
     if (filePct(f) < 0.95) {
-      const ep = paths && kind(paths[p.idx] || '') === 'video' && videoRows(paths).length > 1 ? parseEp(paths[p.idx]) : null
+      const ep = paths && kind(paths[p.idx] || '') === 'video' && videoRows(paths).length > 1 ? epOf(paths[p.idx]) : null
       out.push({ item, p, f, idx: p.idx, ep })
       continue
     }
@@ -1359,10 +1361,23 @@ function sidecarSubs (files, idx) {
 }
 const hasSubs = (item, files, idx) => sidecarSubs(files, idx).length > 0 || subs.tracks(item.id, idx).length > 0
 
-const niceName = p => path.basename(p, path.extname(p)).replace(/[._]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]?\s+(?=\S)/, '').trim() || path.basename(p)
+const niceName = p => path.basename(p, path.extname(p)).replace(/\.ia$/i, '').replace(/[._]+/g, ' ').replace(/^\s*\d{1,3}\s*[-.)]?\s+(?=\S)/, '').trim() || path.basename(p)
+// An episode's own title: "Get Smart S01E01 (Mr. Big)" -> "Mr. Big", "Bonanza s01e19" -> "Episode 19"
+const EP_MARK = [/s\d{1,2}\s?e\d{1,3}(?![0-9])/i, /\b\d{1,2}x\d{2,3}\b/, /(?:^|\s)-\s*\d{1,3}\s*-\s/, /#\s?\d{1,3}\b/, /\b\d{1,2}\s?of\s?\d{1,2}\b/i, /\b(?:episode|ep)\.?\s?\d{1,3}\b/i]
+function epTitle (p, ep) {
+  const name = niceName(p)
+  if (!ep) return name
+  for (const re of EP_MARK) {
+    const m = re.exec(name)
+    if (!m) continue
+    const after = name.slice(m.index + m[0].length).replace(/\s*-?\s*\((?:tv|dvd|vhs|web)\s?rip\)/gi, '').replace(/^[\s\-–—:.,()[\]]+|[\s()[\]]+$/g, '').trim()
+    return after.length > 1 ? after : `Episode ${ep.episode}`
+  }
+  return name
+}
 // Videos go in season/episode order; everything else by name (numbers compared as numbers)
 const byPath = (a, b) => a.k === 'video' && b.k === 'video'
-  ? epCompare({ ep: parseEp(a.f.path), path: a.f.path }, { ep: parseEp(b.f.path), path: b.f.path })
+  ? epCompare({ ep: epOf(a.f.path), path: a.f.path }, { ep: epOf(b.f.path), path: b.f.path })
   : a.f.path.localeCompare(b.f.path, undefined, { numeric: true })
 const indexed = files => files.map((f, idx) => ({ f, idx, k: kind(f.name) }))
 const playable = r => ['video', 'audio', 'pdf', 'epub', 'text'].includes(r.k) && !r.f.missing
@@ -1380,7 +1395,7 @@ function startTarget (item, files) {
   if (audio.length > 1 && !rows.some(r => r.k === 'video')) return `/item/${item.id}/play`
   // Next unfinished episode if some are done, else the first one
   const order = { video: 0, audio: 1, epub: 2, pdf: 3, text: 4 }
-  const main = rows.sort((a, b) => order[a.k] - order[b.k] || epCompare({ ep: parseEp(a.f.path), path: a.f.path }, { ep: parseEp(b.f.path), path: b.f.path }))
+  const main = rows.sort((a, b) => order[a.k] - order[b.k] || epCompare({ ep: epOf(a.f.path), path: a.f.path }, { ep: epOf(b.f.path), path: b.f.path }))
   const pick = main.find(r => r.k === main[0]?.k && filePct(p?.files?.[r.idx]) < 0.95) || main[0]
   return pick ? `/item/${item.id}/view/${pick.idx}` : `/item/${item.id}`
 }
@@ -1490,13 +1505,25 @@ app.get('/item/:id', async (req, res) => {
   const nextHere = upNext && upNext.item === item && filePct(prog.files?.[upNext.idx]) < 0.95 ? upNext : null
   const marked = nextHere ? nextHere.idx : prog?.idx
 
-  const list = rows.map(({ f, idx, k }, n) => {
+  // Shows with more than one season: one season at a time, with a picker (episodes without a season go under Extras)
+  const epAt = new Map(rows.map(r => [r.idx, r.k === 'video' ? epOf(r.f.path) : null]))
+  const seasonOf = r => epAt.get(r.idx)?.season ?? 'x'
+  const seasons = [...new Set(rows.filter(r => r.k === 'video').map(r => epAt.get(r.idx)?.season).filter(v => v != null))].sort((a, b) => a - b)
+  const groups = seasons.length > 1 ? [...seasons, ...(rows.some(r => seasonOf(r) === 'x') ? ['x'] : [])] : []
+  const markedRow = rows.find(r => r.idx === marked)
+  const want = String(req.query.season ?? (markedRow ? seasonOf(markedRow) : groups[0]))
+  const season = groups.find(g => String(g) === want) ?? groups[0]
+  const shown = groups.length ? rows.filter(r => seasonOf(r) === season) : rows
+  const seasonTabs = groups.length ? `<nav class="season-tabs" aria-label="Seasons">${groups.map(g => `<a href="/item/${item.id}?season=${g}#eps"${g === season ? ' class="on" aria-current="true"' : ''}>${g === 'x' ? 'Extras' : `Season ${g}`} <span class="count">${rows.filter(r => seasonOf(r) === g).length}</span></a>`).join('')}</nav>` : ''
+
+  const list = shown.map(({ f, idx, k }, n) => {
     const fp = prog?.files?.[idx]
     const pct = filePct(fp)
-    const name = niceName(f.path)
+    const ep = epAt.get(idx)
+    const name = k === 'video' && rows.length > 1 ? epTitle(f.path, ep) : niceName(f.path)
     const folder = path.dirname(f.path) !== '.' ? `<span class="muted small">${esc(path.dirname(f.path))}</span>` : ''
     return `<li${marked === idx ? ' class="current"' : ''}><a href="/item/${item.id}/view/${idx}">
-      <span class="num">${pct >= 0.95 ? '✓' : n + 1}</span>
+      <span class="num">${pct >= 0.95 ? '✓' : ep ? ep.episode : n + 1}</span>
       <span class="ep"><span class="ep-title">${esc(name)}</span>${folder}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span>
       <span class="muted small">${k === 'other' ? 'download · ' : ''}${f.length ? fmtBytes(f.length) : ''}${isTorrent && f.progress > 0 ? ` · ${Math.round(f.progress * 100)}% cached` : ''}</span></a></li>`
   }).join('')
@@ -1507,7 +1534,7 @@ app.get('/item/:id', async (req, res) => {
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
   res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
     ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : collPicker(item, req.query.coll) + saveBtn}</div>${kid ? '' : collChips(item)}${desc}${kid ? '' : imdbFix}`]) +
-    `<div class="detail-list"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2><ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media) + actions}</div>`))
+    `<div class="detail-list" id="eps"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2>${seasonTabs}<ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media) + actions}</div>`))
 })
 
 app.get('/item/:id/start', async (req, res) => {
@@ -2088,7 +2115,7 @@ function playInfo (item, files, idx) {
     const r = same[at + 1]
     next = { id: item.id, idx: r.idx, title: niceName(r.f.name), label: '', url: `/item/${item.id}/view/${r.idx}`, art: '' }
   }
-  const ep = k === 'video' && (same.length > 1 || showKey(item.title)) ? parseEp(f.path) || parseEp(item.title.replace(/ /g, '.')) : null
+  const ep = k === 'video' && (same.length > 1 || showKey(item.title)) ? (same.length > 1 ? epOf(f.path) : parseEp(f.path)) || parseEp(item.title.replace(/ /g, '.')) : null
   const intro = k === 'video' && ep ? intros[introKey(item)] : null
   return {
     id: item.id,
