@@ -337,3 +337,20 @@ details.panel summary { cursor: pointer; padding: 12px 0 4px; }
   .detail-list h2 { margin-top: 8px; }
 }
 @media (max-width: 760px) { .detail-more > .btns > :nth-child(2):last-child { grid-column: 1 / -1; } }
+
+/* Home banner on phones: no tall empty space. The menu sits above it, and the poster is shown as a card. */
+.hero .facts { margin: 4px 0 0; }
+.hero .desc { -webkit-line-clamp: 3; }
+@media (max-width: 760px) {
+  .has-hero .topbar { position: sticky; background: rgba(11,11,15,.92); backdrop-filter: blur(10px); }
+  .hero { min-height: 0; padding: 22px var(--pad) 26px; }
+  .hero-body { flex-direction: column; align-items: center; text-align: center; gap: 16px; width: 100%; }
+  .hero-poster { display: block; width: min(38vw, 160px); aspect-ratio: 2/3; object-fit: cover; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+  .hero h1 { font-size: 1.7rem; line-height: 1.15; }
+  .hero .facts { justify-content: center; font-size: .85rem; }
+  .hero .desc { -webkit-line-clamp: 2; font-size: .9rem; margin-inline: auto; }
+  .hero .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; margin-top: 14px; }
+  .hero .btns .btn { justify-content: center; }
+  .hero .kicker { margin-bottom: 4px; }
+  .hero::after { background: linear-gradient(to top, var(--bg) 0%, rgba(11,11,15,.55) 60%, rgba(11,11,15,.35)); }
+}

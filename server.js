@@ -599,6 +599,14 @@ function continueItems () {
     .sort((a, b) => b.p.at - a.p.at)
 }
 
+// "IMDb ★ 7.8 · 1968 · Horror · Thriller" (or "Music · Your files" when there's no rating), plus time left when resuming
+function heroFacts (item, cont) {
+  const r = ratingFor(item)
+  const left = cont?.f?.dur ? `${fmtTime(Math.max(0, cont.f.dur - cont.f.pos))} left` : ''
+  const bits = r ? [(item.year || '').slice(0, 4) || r.year, ...r.genres.slice(0, 2)] : [typeLabel(item), originName(item)]
+  return `<div class="facts">${r ? `<span class="chip imdb"><b>IMDb</b> ★ ${r.rating.toFixed(1)}</span>` : ''}<span>${[left, ...bits].filter(Boolean).map(b => esc(String(b))).join(' · ')}</span></div>`
+}
+
 app.get('/', (req, res) => {
   const q = (req.query.q || '').toString().trim()
   const type = TYPES.includes(req.query.type) ? req.query.type : ''
@@ -636,12 +644,13 @@ app.get('/', (req, res) => {
   const heroCont = cont.find(c => c.item === heroPick)
   const cover = coverUrl(heroPick)
   const heroBg = backdropUrl(heroPick)
+  const heroPlot = heroPick.description || art.get(heroPick.id)?.description || ''
   const hero = `<section class="hero" style="--h:${hue(heroPick.title)}">
     ${heroBg ? `<div class="hero-bg${heroBg !== cover ? ' wide' : ''}" style="background-image:url('${esc(heroBg)}')"></div>` : '<div class="hero-bg ph-bg"></div>'}
     <div class="hero-body">${cover ? `<img class="hero-poster" src="${esc(cover)}" alt="">` : ''}
       <div><p class="kicker">${heroCont ? 'Continue' : ratingFor(heroPick)?.rating >= 7 ? 'Top rated in your library' : 'Recently added'}</p><h1>${esc(heroPick.title)}</h1>
-      <p class="meta">${esc(typeLabel(heroPick))} · ${esc(originName(heroPick))}</p>
-      ${heroPick.description ? `<p class="desc">${esc(heroPick.description)}</p>` : ''}
+      ${heroFacts(heroPick, heroCont)}
+      ${heroPlot ? `<p class="desc">${esc(heroPlot)}</p>` : ''}
       <div class="btns"><a class="btn primary" href="/item/${heroPick.id}/start">${ICON.play} ${heroCont ? 'Resume' : 'Play'}</a>
       <a class="btn" href="/item/${heroPick.id}">${ICON.info} More info</a></div></div></div></section>`
 
@@ -653,7 +662,7 @@ app.get('/', (req, res) => {
   const pending = recent.filter(i => i.type === 'auto').slice(0, 30)
   const topRated = best.filter(e => e.r.rating >= 7 && e.r.votes >= 1000).slice(0, 20).map(e => e.i)
   res.send(page('Home', hero + `<div class="rows">
-    ${row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
+    ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: filePct(c.f), sub: contSub(c) } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
     ${row('Recently added', recent.slice(0, 20), null)}
     ${topRated.length >= 4 ? row('Top rated', topRated, '/?type=video&sort=best') : ''}
