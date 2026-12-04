@@ -235,3 +235,10 @@ document.querySelectorAll('[data-online]').forEach(function (sec) {
   }
   window.addEventListener('appinstalled', function () { if (box) box.hidden = true })
 })()
+
+// Small settings forms that apply as soon as they change (collection order)
+document.querySelectorAll('form[data-auto]').forEach(function (form) {
+  var btn = form.querySelector('.apply')
+  if (btn) btn.hidden = true
+  form.addEventListener('change', function () { form.submit() })
+})

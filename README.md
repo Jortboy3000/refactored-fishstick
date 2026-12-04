@@ -143,6 +143,20 @@ for your own files and for anything in Discover. Saved titles show up in **My Li
 as a row on the home page; ones you've finished drop off the home row. The list page has the same
 sorting and filters as the rest of the app.
 
+## Collections
+
+Your own groups: "Marvel", "Christmas films", "Kids", an album series, anything. On a title's page press
+**Collection** and tick one, or type a name to start a new one. It works for your own files and for
+things in Discover. **Collections** in the menu shows them all, and everyone in the house sees the same ones.
+
+- Each collection shows as a row on Home (switch that off under **Edit**).
+- **Play** starts the first one you haven't finished, so a film series plays in order.
+- Order: your own (move titles up and down under **Edit**), release year, A–Z, recently added or rating.
+- **Film series in your library** are suggested from their titles (Toy Story, Toy Story 2, …;
+  Harry Potter and the …). **Make collection** sets one up in release order; **Not a series** hides it.
+- Deleting a collection never removes anything from your library. If a film leaves the library, it
+  leaves its collections too, unless another version of it is still there, which then takes its place.
+
 ## People (profiles)
 
 Click the square with your initial (top right), then **Add person**. Everyone gets their own
@@ -381,4 +395,5 @@ a file.
 
 - `server.js`: the server (library, importing, your files, streaming, Discover, login)
 - `sources.js`: the online sources used by Discover; add your own here
+- `collections.js`: collections and film-series suggestions (saved in `data/collections.json`)
 - `public/`: the dark theme stylesheet, video/audio player, album player and EPUB reader
