@@ -1,0 +1,123 @@
+# Builds Stream-Setup.exe on every push to main and publishes it as a GitHub release.
+# The installer carries everything Stream needs: Node.js, ffmpeg, the app and its packages,
+# and the tray app (windows/Stream.cs). Installed copies see the new release and offer to update.
+name: Windows app
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'api/**', 'vercel.json', '*.sh', '*.command']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-app
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Version
+        shell: pwsh
+        run: echo "STREAM_VERSION=1.0.${{ github.run_number }}" >> $env:GITHUB_ENV
+
+      - name: Gather the app, Node.js and ffmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory build\app, build\node, build\ffmpeg | Out-Null
+
+          # The app (not the web-only, git or script files)
+          $skip = '.git', '.github', 'api', 'data', 'node_modules', 'windows', 'build', 'dist', 'vercel.json'
+          Get-ChildItem -Force | Where-Object { $skip -notcontains $_.Name -and $_.Extension -notin '.bat', '.sh', '.command' } |
+            Copy-Item -Destination build\app -Recurse
+          Push-Location build\app
+          npm ci --omit=dev --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          Pop-Location
+
+          # Node.js 22 (newest)
+          $v = (Invoke-RestMethod https://nodejs.org/dist/index.json | Where-Object { $_.version -like 'v22.*' } | Select-Object -First 1).version
+          Invoke-WebRequest "https://nodejs.org/dist/$v/node-$v-win-x64.zip" -OutFile node.zip
+          Expand-Archive node.zip -DestinationPath nodetmp
+          Copy-Item "nodetmp\node-$v-win-x64\node.exe", "nodetmp\node-$v-win-x64\LICENSE" build\node\
+
+          # ffmpeg (for MKV/x265 videos and subtitles)
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath fftmp
+          $ff = (Get-ChildItem fftmp -Directory | Select-Object -First 1).FullName
+          Copy-Item "$ff\bin\ffmpeg.exe", "$ff\bin\ffprobe.exe", "$ff\LICENSE" build\ffmpeg\
+
+          Set-Content build\version.txt $env:STREAM_VERSION
+          "Node $v"; Get-ChildItem build | Format-Table Name, Length
+
+      - name: Build the tray app
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize `
+            /win32icon:windows\stream.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+            /out:build\Stream.exe windows\Stream.cs
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Check it starts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The tray app starts the server; wait for it to answer
+          $p = Start-Process build\Stream.exe -ArgumentList '--background' -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
+            Start-Sleep 1
+            try { $r = Invoke-WebRequest http://127.0.0.1:8090/ -UseBasicParsing -TimeoutSec 5; $ok = $r.StatusCode -eq 200 } catch {}
+          }
+          Get-Content "$env:LOCALAPPDATA\Stream\data\stream.log" -ErrorAction SilentlyContinue
+          Stop-Process $p -Force
+          Start-Sleep 5
+          if (Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$PWD\build\*" }) { throw 'server kept running after the tray app ended' }
+          if (-not $ok) { throw 'Stream did not start' }
+          'Stream started and stopped cleanly'
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Qp windows\stream.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item dist\Stream-Setup.exe | Format-Table Name, Length
+
+      - name: Check the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process dist\Stream-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Stream"
+          foreach ($f in 'Stream.exe', 'node\node.exe', 'ffmpeg\ffmpeg.exe', 'app\server.js', 'unins000.exe') { if (-not (Test-Path "$app\$f")) { throw "missing $f" } }
+          Start-Sleep 5
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          'Installs and uninstalls'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stream-Setup
+          path: dist/Stream-Setup.exe
+
+      - name: Publish
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = "$(git log -1 --pretty=%s)`n`nDownload **Stream-Setup.exe** below and open it. Windows may say it protected your PC: click **More info**, then **Run anyway**."
+          gh release create "v$env:STREAM_VERSION" dist\Stream-Setup.exe --title "Stream $env:STREAM_VERSION" --notes $notes --latest

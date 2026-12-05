@@ -3240,6 +3240,7 @@ app.get('/status', (req, res) => {
     <div class="tile"><b>↑ ${fmtBytes(client.uploadSpeed)}/s</b><span>Upload</span></div>
     <div class="tile"><b>${active.size}</b><span>Active torrents</span></div>
     <div class="tile"><b>${catalog.length}</b><span>In library</span></div></div>
+    ${process.env.STREAM_VERSION ? `<p class="muted small">Stream ${esc(process.env.STREAM_VERSION)} for Windows. Updates show up by the Stream icon next to the clock.</p>` : ''}
     <h2>Active torrents</h2><div data-live="torrents">
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}</div>
@@ -3394,6 +3395,7 @@ app.get('/phone', async (req, res) => {
         ${hasPassword() ? `<form method="post" action="/phone/password">${csrfField}<input type="hidden" name="remove" value="1"><button class="ghost small">Remove password</button></form>` : ''}</details>` : ''}
     ${lanOn() && here ? `<h2>Phone can’t open it?</h2><ul class="help">
       <li>Make sure the phone is on the same Wi-Fi, not mobile data.</li>
+      ${process.env.STREAM_APP === 'windows' ? '<li><b>Windows:</b> run the Stream installer again (download it from the Releases page) and tick <b>Let phones and tablets on my Wi-Fi use Stream</b>.</li>' : ''}
       <li><b>Windows:</b> when it asked “Allow Node.js through the firewall?”, it needed <b>Allow</b> with <b>Private networks</b> ticked.
         If you missed that, open PowerShell <b>as administrator</b> and run:
         <pre class="copy">New-NetFirewallRule -DisplayName "Stream" -Direction Inbound -Protocol TCP -LocalPort ${PORT} -Action Allow -Profile Private</pre></li>
@@ -3504,5 +3506,12 @@ function listen () {
 }
 if (!CLOUD) listen()
 export default app // the web version: Vercel runs the app itself
+
+// Windows app: the tray app started this server. If the tray app is gone (ended in Task Manager,
+// or an update closed it), stop too, so nothing keeps running unseen.
+if (process.env.STREAM_PARENT_PID) {
+  const parent = Number(process.env.STREAM_PARENT_PID)
+  setInterval(() => { try { process.kill(parent, 0) } catch { process.exit(0) } }, 3000).unref()
+}
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => client.destroy(() => process.exit(0)))

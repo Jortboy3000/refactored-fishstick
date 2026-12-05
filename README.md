@@ -6,7 +6,27 @@ the whole download. It also plays your own music, videos and ebooks.
 
 ## Run it
 
-### Get it (first time)
+### Windows: the installer (easiest)
+
+Download **Stream-Setup.exe** from the newest release at
+https://github.com/Jortboy3000/refactored-fishstick/releases/latest and open it. Nothing else to
+install: Node.js and ffmpeg come with it, and it needs no admin rights.
+
+- Windows may say "Windows protected your PC" (the installer isn't signed): click **More info**,
+  then **Run anyway**.
+- The installer can put Stream on the desktop, start it when you log in, and let phones on your
+  Wi-Fi in (that last one asks for permission once).
+- Used Stream before from a folder (`start-windows.bat`)? Close it first. The installer asks for
+  that folder and brings your people, library, My List and progress over.
+- Stream sits in the tray by the clock. Click it to open Stream; right-click for your phone link,
+  Start with Windows, the log, and Quit.
+- **Updates:** when a new version is out, the tray icon says so. Click it and Stream updates itself.
+- Your data is in `%LOCALAPPDATA%\Stream\data` (tray menu: Open data folder). Updating or
+  uninstalling (Settings → Apps → Stream) never touches it.
+
+Each push to `main` builds a new installer automatically (`.github/workflows/windows.yml`).
+
+### Get it with Git (Mac, Linux, or Windows without the installer)
 
 With [Git](https://git-scm.com) installed (Windows: `winget install Git.Git`), open a terminal where
 you want the app and run:
