@@ -762,7 +762,7 @@ ${CLOUD ? '' : `<a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" tit
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
 ${(p => `<a class="who-btn" href="/profiles" title="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}" aria-label="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}">${avatar(p)}</a>`)(meProfile())}
 </header>`}
-<main>${body}</main><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
+<main>${body}</main><script src="/static/tv.js"></script><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
 
 // A child's bar: just their things, search, and their face (switching person asks a grown-up)
 const kidsTopbar = nav => `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream <span class="kids-tag">Kids</span></a>
@@ -3706,6 +3706,8 @@ app.get('/status', (req, res) => {
     <h2 id="artwork">Posters &amp; info</h2><div data-live="art">${artworkStatus()}</div>
     <h2>IMDb ratings</h2><div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
     ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}</div>
+    <h2>TV mode</h2><p class="muted">A big-screen Stream for a TV or a computer plugged into one: move with the arrow keys or a TV remote, OK to choose, Back to go back. Smart TVs and TV sticks get it by themselves.</p>
+    <p><a class="btn small" href="/?tv=1">Turn on TV mode</a> <a class="btn small ghost" href="/status?tv=0">Turn it off</a></p>
     <h2>Library</h2><p><a class="btn small" href="/tidy">Library check: bad files, duplicates, names →</a> <a class="btn small" href="/stats">Stats: what everyone watches →</a></p><p class="muted" data-live="library">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} book${count('book') === 1 ? '' : 's'} · ${count('other') + count('auto')} other · ${folders.length} folder${folders.length === 1 ? '' : 's'} watched</p></div>`,
   { nav: 'status' }))
 })

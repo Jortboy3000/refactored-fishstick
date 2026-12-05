@@ -827,3 +827,20 @@ body.kids .home-stats { display: none; }
 form button.follow-btn { background: rgba(109,109,120,.55); color: #fff; }
 form button.follow-btn:hover { background: rgba(109,109,120,.4); }
 form button.follow-btn.on { background: rgba(255,255,255,.16); }
+
+/* TV mode (see tv.js): bigger, room for the TV's edges, and a focus you can see from the sofa */
+html.tv { font-size: 125%; }
+html.tv body { padding: 0 2.5vw; }
+html.tv .topbar { padding-top: 18px; }
+html.tv .find:focus-within input { width: 320px; }
+html.tv :focus { outline: none; }
+html.tv a:focus-visible, html.tv button:focus-visible, html.tv input:focus-visible, html.tv select:focus-visible, html.tv [tabindex]:focus-visible,
+html.tv a:focus, html.tv button:focus, html.tv select:focus { outline: 4px solid #fff; outline-offset: 3px; border-radius: 8px; }
+html.tv .card:focus { outline: none; }
+html.tv .card:focus .art { outline: 4px solid #fff; outline-offset: 3px; transform: scale(1.04); transform-origin: 50% 100%; box-shadow: 0 14px 40px rgba(0,0,0,.6); }
+html.tv .card .art { transition: transform .15s ease, box-shadow .15s ease; }
+html.tv .card:focus .card-title { color: #fff; margin-top: 8px; }
+html.tv .card-box:focus-within .wl-btn { opacity: 1; }
+html.tv .rail { scroll-padding: 0 60px; padding-top: 10px; padding-bottom: 14px; }
+html.tv .eps li a:focus { outline-offset: -2px; background: rgba(255,255,255,.08); }
+html.tv .player-bar { opacity: 1 !important; }
