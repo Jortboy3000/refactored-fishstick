@@ -485,7 +485,14 @@ The same app also runs on Vercel as a website, linked to this GitHub repo: every
 
 ## Files
 
-- `server.js`: the server (library, importing, your files, streaming, Discover, login)
+- `server.js`: starts the server; its parts are in `lib/`, one file per area: `storage.js`
+  (the library and torrents), `html.js` (page frame and cards), `access.js` (signing in, people,
+  kids), `library.js`, `viewing.js` (title pages and the player), `downloads.js`, `search-pages.js`,
+  `collection-pages.js`, `stats-pages.js`, `casting.js`, `party.js` (watch together), `online.js`
+  (Discover), `series.js`, `home.js`, `status.js`, `settings.js`, `network.js` and `config.js`
+- `tools/check-pages.mjs`: `npm run check` opens the main pages on a computer-sized and a
+  phone-sized screen and fails on script errors or pages wider than the screen (needs Playwright:
+  `npm i --no-save playwright && npx playwright install chromium`)
 - `sources.js`: the online sources used by Discover; add your own here
 - `stats.js`: watch history for stats (time played per day, what was finished)
 - `collections.js`: collections and film-series suggestions (saved in `data/collections.json`)

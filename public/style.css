@@ -711,10 +711,10 @@ main { padding-bottom: env(safe-area-inset-bottom); }
 .vc-col:hover i, .vc-col:focus-visible i { background: #ff6b72; }
 .vc-col::before { content: ''; position: absolute; inset: 0 -1px; } /* hit area wider than the bar */
 .vc-tip { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); background: #16161c; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px;
-  font-size: .78rem; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  font-size: .78rem; white-space: nowrap; pointer-events: none; display: none; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 .vc-col:first-child .vc-tip, .vc-col:nth-child(2) .vc-tip { left: 0; transform: none; }
 .vc-col:last-child .vc-tip, .vc-col:nth-last-child(2) .vc-tip { left: auto; right: 0; transform: none; }
-.vc-col:hover .vc-tip, .vc-col:focus-visible .vc-tip { opacity: 1; }
+.vc-col:hover .vc-tip, .vc-col:focus-visible .vc-tip { display: block; }
 .vc-tip b { margin-right: 4px; }
 .vc-ticks { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 2px; height: 22px; padding-top: 4px; font-size: .72rem; color: var(--muted); }
 .vc-ticks span { text-align: center; white-space: nowrap; overflow: visible; }

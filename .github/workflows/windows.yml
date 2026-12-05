@@ -39,7 +39,7 @@ jobs:
           New-Item -ItemType Directory build\app, build\node, build\ffmpeg | Out-Null
 
           # The app (not the web-only, git or script files)
-          $skip = '.git', '.github', 'api', 'data', 'node_modules', 'windows', 'build', 'dist', 'vercel.json'
+          $skip = '.git', '.github', 'api', 'data', 'node_modules', 'windows', 'tools', 'build', 'dist', 'vercel.json'
           Get-ChildItem -Force | Where-Object { $skip -notcontains $_.Name -and $_.Extension -notin '.bat', '.sh', '.command' } |
             Copy-Item -Destination build\app -Recurse
           Push-Location build\app
