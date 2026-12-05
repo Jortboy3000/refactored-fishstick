@@ -55,7 +55,11 @@ jobs:
           if (Test-Path $lic) { Copy-Item $lic build\node\ }
 
           # ffmpeg (for MKV/x265 videos and subtitles)
-          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ff.zip
+          # The ffmpeg site is sometimes busy for a few minutes: try again before giving up
+          for ($i = 1; $i -le 6; $i++) {
+            try { Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ff.zip; break }
+            catch { if ($i -eq 6) { throw }; "ffmpeg download failed ($($_.Exception.Message)), trying again in $(30 * $i)s"; Start-Sleep (30 * $i) }
+          }
           Expand-Archive ff.zip -DestinationPath fftmp
           $ff = (Get-ChildItem fftmp -Directory | Select-Object -First 1).FullName
           Copy-Item "$ff\bin\ffmpeg.exe", "$ff\bin\ffprobe.exe", "$ff\LICENSE" build\ffmpeg\
