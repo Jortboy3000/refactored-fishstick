@@ -324,9 +324,9 @@ details.panel summary { cursor: pointer; padding: 12px 0 4px; }
 .discover-rows > .shelf-note { padding: 8px var(--pad) 24px; }
 
 /* Item page: poster | title + facts, with buttons and summary under the title (desktop) or full width (phone) */
-.detail-body { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "art info" "art more"; column-gap: 36px; align-items: end; }
+.detail-body { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 1fr auto; grid-template-areas: "art info" "art more"; column-gap: 36px; align-items: end; }
 .detail-art { grid-area: art; align-self: end; }
-.detail-info { grid-area: info; }
+.detail-info { grid-area: info; align-self: end; } /* title, facts and buttons stay together at the bottom */
 .detail-more { grid-area: more; min-width: 0; }
 .facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; color: #cfcfd8; font-size: .95rem; }
 .facts .chip.imdb { margin: 0; }
@@ -803,3 +803,5 @@ body.kids .home-stats { display: none; }
 .eps li.missing .find:hover { background: var(--bg3); }
 .series-note { margin: 4px 0 10px; }
 .series-link { margin: -4px 0 12px; }
+.series-facts { margin-top: 10px; color: #cfcfd8; font-size: .95rem; }
+.series-facts b { color: #fff; font-weight: 600; }

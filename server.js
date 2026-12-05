@@ -26,7 +26,7 @@ import QRCode from 'qrcode'
 import * as localname from './localname.js'
 import * as tailscale from './tailscale.js'
 import { parseEp, epLabel, epCompare, showKey } from './episodes.js'
-import { groupShows, seriesOf, seriesKey } from './shows.js'
+import { groupShows, seriesOf, seriesKey, inShow, looseEp } from './shows.js'
 import * as finder from './search.js'
 import * as transcode from './transcode.js'
 import * as cast from './cast.js'
@@ -2692,7 +2692,9 @@ function withoutShow (title, k) {
       return rest || title
     }
   }
-  return title
+  if (seriesKey(String(title).replace(/\[.*?\]/g, ' ')) === k) return 'Full collection'
+  const q = /["“]([^"”]{3,80})["”]/.exec(String(title)) // '"The Emperor Norton" (1966) — Season 7, Episode 23, of Bonanza'
+  return q && seriesKey(q[1]) !== k ? q[1] : title
 }
 // Files of an online season pack ("The Dick Van Dyke Show - Season 1"), fetched once and kept
 async function packFiles (r) {
@@ -2708,7 +2710,8 @@ app.get('/series/:key', async (req, res) => {
   // Online: every free video source that has TV, searched for the name
   const srcs = VISIBLE.filter(s => s.type === 'video' && /^ia-/.test(s.key))
   const found = (await Promise.all(srcs.map(s => searchSource(s, name)))).flatMap(r => r.results || [])
-  const online = found.filter(r => r.type === 'video' && seriesOf(r.title)?.key === k && allowed(asItem(r), r))
+  const seenRid = new Set()
+  const online = found.filter(r => r.type === 'video' && !seenRid.has(r.rid) && seenRid.add(r.rid) && inShow(r.title, k) && allowed(asItem(r), r))
 
   // season -> episode no. -> entry; entries without a number go in `loose`
   const seasons = new Map()
@@ -2737,9 +2740,10 @@ app.get('/series/:key', async (req, res) => {
   // Online: single episodes first, then the files inside season packs
   const packs = []
   for (const r of online) {
-    const s = seriesOf(r.title)
+    const s0 = seriesOf(r.title)
+    const s = s0?.key === k ? { ...s0, ...(s0.episode == null && s0.season == null ? looseEp(r.title) || {} : {}) } : looseEp(r.title) || {}
     const id = remoteId(r.src, r.rid)
-    if (s.episode == null && (s.season != null || s.seasons || s.complete)) { packs.push({ r, s }); continue }
+    if (s.episode == null && (s.season != null || s.seasons || s.complete || /\b(episodes|collection|complete)\b/i.test(r.title))) { packs.push({ r, s }); continue }
     const nm = withoutShow(r.title, k)
     add(s.season ?? null, s.episode ?? null, { title: nm, href: `/item/${id}`, pct: progressPct({ id }) ?? 0, sub: SOURCE[r.src]?.name })
   }
@@ -2763,16 +2767,21 @@ app.get('/series/:key', async (req, res) => {
   }
   // Episodes without a season go with season 1 when that's the only season; otherwise under "More"
   const nums = [...seasons.keys()].filter(n => n > 0).sort((a, b) => a - b)
-  if (seasons.has(0) && nums.length === 0) { /* a show without seasons: keep as one list */ }
+  // With seasons, numbered episodes without one go under Extras too (one tab, not two)
+  if (nums.length && seasons.has(0)) { loose.unshift(...[...seasons.get(0).values()].sort((a, b) => a.episode - b.episode)); seasons.delete(0) }
   const groups = [...nums, ...(seasons.has(0) ? [0] : []), ...(loose.length ? ['x'] : [])]
   const firstOpen = groups.find(g => g !== 'x' && [...seasons.get(g).values()].some(e => e.pct < 0.95)) ?? groups[0]
   const cur = groups.find(g => String(g) === String(req.query.season)) ?? firstOpen
-  const label = g => g === 'x' ? 'More' : g === 0 ? (nums.length ? 'Other episodes' : 'Episodes') : `Season ${g}`
+  const label = g => g === 'x' ? 'Extras' : g === 0 ? 'Episodes' : `Season ${g}`
 
+  // Where an episode is from, only when a season mixes your copies and online ones
+  let mixed = false
   const row = e => `<li${e.pct > 0 && e.pct < 0.95 ? ' class="current"' : ''}><a href="${esc(e.href)}"><span class="num">${e.pct >= 0.95 ? '✓' : e.episode ?? '·'}</span>
-    <span class="ep"><span class="ep-title">${esc(e.title)}</span>${e.local ? '<span class="muted small">In your library</span>' : e.sub ? `<span class="muted small">${esc(e.sub)}</span>` : ''}${e.pct > 0 && e.pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(e.pct * 100)}%"></i></span>` : ''}</span></a></li>`
+    <span class="ep"><span class="ep-title">${esc(e.title)}</span>${mixed ? `<span class="muted small">${e.local ? 'In your library' : esc(e.sub || 'Online')}</span>` : ''}${e.pct > 0 && e.pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(e.pct * 100)}%"></i></span>` : ''}</span></a></li>`
   let listHtml = ''
   let note = ''
+  const showing = cur === 'x' ? loose : [...(seasons.get(cur)?.values() || [])]
+  mixed = new Set(showing.map(e => e.local ? 'lib' : e.sub || '')).size > 1
   if (cur === 'x') listHtml = loose.map(row).join('')
   else {
     const m = seasons.get(cur)
@@ -2797,9 +2806,11 @@ app.get('/series/:key', async (req, res) => {
   const lead = lib.find(coverUrl) || lib[0]
   const onlineLead = online.find(r => r.poster)
   const hero = lead && (coverUrl(lead) || !onlineLead) ? { ...lead, title: name } : { ...asItem({ ...(onlineLead || online[0]), rid: 'series:' + k }), title: name }
-  const facts = [`${nums.length > 1 ? `${nums.length} seasons · ` : ''}${total} episode${total === 1 ? '' : 's'}`, lib.length ? `${lib.length} in your library` : '', online.length ? 'free online' : ''].filter(Boolean)
-  res.send(page(name, itemHero(hero, [`<div class="chips">${facts.map(f => `<span class="chip">${esc(f)}</span>`).join('')}</div>`,
-    `<div class="btns">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${next.pct > 0 && next.pct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}</div>${wait}`]) +
+  const srcNames = [...new Set(online.map(r => SOURCE[r.src]?.name).filter(Boolean))]
+  const facts = [nums.length > 1 ? `<b>${nums.length} seasons</b>` : '', `${total} episode${total === 1 ? '' : 's'}`,
+    lib.length ? 'in your library' : '', srcNames.length ? `${lib.length ? '+ ' : ''}free on ${esc(srcNames.join(', '))}` : ''].filter(Boolean)
+  res.send(page(name, itemHero(hero, [`<p class="series-facts">${facts.join(' · ')}</p>
+    <div class="btns" style="margin-top:18px">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${next.pct > 0 && next.pct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}</div>${wait}`, '']) +
     `<div class="detail-list" id="eps"><h2>Episodes</h2>${tabs}${note}<ol class="eps">${listHtml}</ol></div>`, { nav: 'discover' }))
 })
 // Old links

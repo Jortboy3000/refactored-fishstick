@@ -53,7 +53,7 @@ export function groupShows (results, min = 2) {
   for (const r of results) {
     if (taken.has(r) || r.type !== 'video') continue
     const t = key(String(r.title).replace(/\(.*?\)|\[.*?\]/g, ' '))
-    for (const k of shows.keys()) if (k.includes(' ') && (t === k || t.startsWith(k + ' '))) { shows.get(k).members.push(r); taken.set(r, k); break }
+    for (const k of shows.keys()) if ((k.includes(' ') && (t === k || t.startsWith(k + ' '))) || inShow(r.title, k)) { shows.get(k).members.push(r); taken.set(r, k); break }
   }
   const out = []
   const placed = new Set()
@@ -134,3 +134,27 @@ export function seriesOf (title) {
 }
 // The key a show name gives, the same way seriesOf makes it
 export const seriesKey = name => key(String(name || '').replace(/\(.*?\)/g, ' ')) || key(name)
+
+// Does this title belong to the show with this key? Beyond what seriesOf finds, titles that
+// start with the show's name ("Bonanza R 1 B", "Bonanza public domain episodes") and titles that
+// name it alongside an episode ('"The Emperor Norton" — Season 7, Episode 23, of Bonanza') count.
+const EPISODE_HINT = /["“”]|\bseason\b|\bseries\b|\bepisodes?\b|\bep\.?\s*\d|\bs\d{1,2}\s*-?\s*e|\d{1,2}x\d{2}|#\s?\d/i
+export function inShow (title, k) {
+  if (!k) return false
+  const own = seriesOf(title)
+  if (own?.key === k) return true
+  // Clearly its own thing ("Commercials During The Dick Van Dyke Show S01E01"), unless that name is
+  // just an episode's name in quotes ('"The Emperor Norton" — Season 7, Episode 23, of Bonanza')
+  if (own && !/^\s*["“]/.test(title)) return false
+  const t = ' ' + key(String(title).replace(/\(.*?\)|\[.*?\]/g, ' ')) + ' '
+  if (k.length >= 4 && t.startsWith(' ' + k + ' ')) return true
+  return k.length >= 4 && t.includes(' ' + k + ' ') && EPISODE_HINT.test(title)
+}
+// Season and episode written out in a title: "Season 7, Episode 23", "S01- Ep.29", "Ep 2x08"
+export function looseEp (title) {
+  const t = String(title)
+  let m = /\bseason\s*(\d{1,2})\s*,?\s*episode\s*(\d{1,3})\b/i.exec(t) || /\bs(\d{1,2})\s*-?\s*e(?:p\.?)?\s*(\d{1,3})\b/i.exec(t) || /\b(\d{1,2})x(\d{2,3})\b/.exec(t)
+  if (m) return { season: +m[1], episode: +m[2] }
+  m = /\bseason\s*(\d{1,2})\b/i.exec(t)
+  return m ? { season: +m[1], episode: null } : null
+}
