@@ -323,3 +323,15 @@ window.addEventListener('stream:timeup', function (e) {
   document.addEventListener('play', function (ev) { if (document.getElementById('timeup')) ev.target.pause() }, true)
   d.querySelector('a').focus()
 })
+
+// "Downloading… 40%" on a title's page counts up, and the page reloads when it's done
+document.querySelectorAll('[data-dl]').forEach(function (el) {
+  var b = el.querySelector('b')
+  var t = setInterval(function () {
+    fetch('/api/download/' + encodeURIComponent(el.getAttribute('data-dl')), { credentials: 'same-origin' }).then(function (r) { return r.json() }).then(function (j) {
+      if (!j) return clearInterval(t)
+      if (j.state !== 'downloading') { clearInterval(t); location.reload(); return }
+      if (b) b.textContent = j.pct ? Math.round(j.pct * 100) + '%' : Math.round(j.got / 1e6) + ' MB'
+    }).catch(function () {})
+  }, 2000)
+})

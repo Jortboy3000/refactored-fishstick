@@ -1566,9 +1566,116 @@ app.get('/item/:id', async (req, res) => {
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
   res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : collPicker(item, req.query.coll) + saveBtn}</div>${kid ? '' : collChips(item)}${desc}${kid ? '' : imdbFix}`]) +
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : downloadBtn(item, files) + collPicker(item, req.query.coll) + saveBtn}</div>${kid ? '' : collChips(item)}${desc}${kid ? '' : imdbFix}`]) +
     `<div class="detail-list" id="eps"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2>${(s => s && item.type === 'video' ? `<p class="series-link"><a class="link" href="${esc(seriesHref(s.name, s.key))}">All seasons of ${esc(s.name)} →</a></p>` : '')(seriesOf(item.name || item.title))}${seasonTabs}<ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media) + actions}</div>`))
 })
+
+// ------------------------------------------------------------------ download for later
+// Online films and episodes saved onto this computer, so they play without the internet (and
+// skip the source's slow days). Each becomes a library item of its own; progress comes along.
+// Not on the web version: Vercel can't keep big files.
+const downloads = new Map() // online item id -> { title, libId, files, done, got, total, state, error }
+const DL_FROM = path.join(DATA, 'downloaded.json')
+const downloadedFrom = readJson(DL_FROM, {}) // online item id -> library item id
+const downloadedAs = id => { const lid = downloadedFrom[id]; return lid && inLibrary(lid) ? lid : null }
+const safeFile = n => path.basename(String(n)).replace(/[\\/:*?"<>|\0]/g, '_').slice(0, 180) || 'file'
+async function fetchToFile (url, file, st) {
+  const res = await fetch(url, { headers: { 'User-Agent': 'Stream/1.0 (personal media app)' }, redirect: 'follow' })
+  if (!res.ok || !res.body) throw new Error(`the source answered ${res.status}`)
+  const size = Number(res.headers.get('content-length')) || 0
+  if (size) st.total += size
+  const tmp = file + '.part'
+  const out = fs.createWriteStream(tmp)
+  try {
+    for await (const chunk of res.body) {
+      if (st.state === 'cancelled') throw new Error('cancelled')
+      st.got += chunk.length
+      if (!out.write(chunk)) await new Promise(resolve => out.once('drain', resolve))
+    }
+    await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()))
+    fs.renameSync(tmp, file)
+  } catch (e) { out.destroy(); fs.rmSync(tmp, { force: true }); throw e }
+}
+async function downloadItem (item, only) {
+  const picks = indexed(item.files || []).filter(r => (r.k === 'video' || r.k === 'audio' || r.k === 'epub' || r.k === 'pdf') && item.files[r.idx].url && (only == null || r.idx === only))
+  if (!picks.length) throw new Error('Nothing here can be downloaded')
+  const id = newId()
+  const dir = path.join(UPLOADS, id)
+  fs.mkdirSync(dir, { recursive: true })
+  const st = { title: item.title, libId: null, files: picks.length, done: 0, got: 0, total: 0, state: 'downloading', at: Date.now() }
+  downloads.set(item.id, st)
+  ;(async () => {
+    const names = []
+    const map = {} // online file index -> downloaded file index
+    try {
+      for (const r of picks) {
+        let name = safeFile(r.f.name)
+        while (names.includes(name)) name = '_' + name
+        await fetchToFile(item.files[r.idx].url, path.join(dir, name), st)
+        map[r.idx] = names.length
+        names.push(name)
+        st.done++
+      }
+      const lib = addItem({ id, origin: 'upload', dir, files: names, title: item.title, type: item.type, poster: item.poster, description: item.description, year: item.year, creator: item.creator, license: item.license, link: item.link, from: item.id })
+      // where everyone was in the online copy carries over
+      for (const store of allStores()) {
+        const p = store.progress[item.id]
+        if (!p) continue
+        const files = {}
+        for (const [k, v] of Object.entries(p.files || {})) if (map[k] != null) files[map[k]] = v
+        store.progress[id] = { ...p, idx: map[p.idx] ?? 0, files }
+        saveProgress(store)
+      }
+      downloadedFrom[item.id] = lib.id
+      fs.writeFileSync(DL_FROM, JSON.stringify(downloadedFrom))
+      st.libId = lib.id
+      st.state = 'done'
+      artworkSoon()
+    } catch (e) {
+      st.state = st.state === 'cancelled' ? 'cancelled' : 'failed'
+      st.error = e.message
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })()
+  return st
+}
+const dlJson = st => st ? { state: st.state, pct: st.total ? Math.min(1, st.got / st.total) : 0, got: st.got, done: st.done, files: st.files, libId: st.libId, error: st.error || '' } : null
+app.post('/item/:id/download', checkCsrf, async (req, res) => {
+  if (CLOUD) return res.redirect(`/item/${req.params.id}`)
+  const item = await loadItem(req, res)
+  if (!item) return
+  if (item.origin !== 'remote') return res.redirect(`/item/${item.id}`)
+  const have = downloadedAs(item.id)
+  if (have) return res.redirect(`/item/${have}`)
+  if (downloads.get(item.id)?.state !== 'downloading') {
+    try { await downloadItem(item, req.body.idx != null && req.body.idx !== '' ? Number(req.body.idx) : null) } catch (e) { return res.status(400).send(errorPage(e.message, `/item/${item.id}`)) }
+  }
+  res.redirect(`/item/${item.id}`)
+})
+app.post('/item/:id/download/cancel', checkCsrf, (req, res) => {
+  const st = downloads.get(req.params.id)
+  if (st?.state === 'downloading') st.state = 'cancelled'
+  res.redirect('/status#downloads')
+})
+app.get('/api/download/:id', (req, res) => res.json(dlJson(downloads.get(req.params.id))))
+// The button on an online title's page
+function downloadBtn (item, files) {
+  if (CLOUD || item.origin !== 'remote' || item.live || !files.some(f => f.url && ['video', 'audio', 'epub', 'pdf'].includes(kind(f.name)))) return ''
+  const have = downloadedAs(item.id)
+  if (have) return `<a class="btn" href="/item/${have}" title="Saved on this computer: plays without the internet">✓ On this PC</a>`
+  const st = downloads.get(item.id)
+  if (st?.state === 'downloading') return `<span class="btn dl-progress" data-dl="${esc(item.id)}">↓ Downloading… <b>${Math.round((dlJson(st).pct) * 100)}%</b></span>`
+  const size = files.filter(f => f.url).reduce((n, f) => n + (f.length || f.size || 0), 0)
+  return `<form method="post" action="/item/${item.id}/download" class="inline">${csrfField}<button class="btn follow-btn" title="Save it on this computer, so it plays without the internet${size ? ` (${fmtBytes(size)})` : ''}">↓ Download${st?.state === 'failed' ? ' again' : ''}</button></form>`
+}
+function downloadsStatus () {
+  const list = [...downloads.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 20)
+  if (!list.length) return '<p class="muted">Nothing downloaded this session. Press ↓ Download on a free film or episode to keep it on this computer.</p>'
+  return `<ol class="eps">${list.map(([id, st]) => { const j = dlJson(st); return `<li><a href="/item/${st.libId || id}"><span class="ep"><span class="ep-title">${esc(st.title)}</span>
+    <span class="muted small">${st.state === 'downloading' ? `${Math.round(j.pct * 100)}% · ${fmtBytes(st.got)}${st.files > 1 ? ` · file ${st.done + 1} of ${st.files}` : ''}` : st.state === 'done' ? 'Done: in your library' : st.state === 'cancelled' ? 'Cancelled' : `Failed: ${esc(st.error || '')}`}</span>
+    ${st.state === 'downloading' ? `<span class="bar thin"><i style="width:${Math.round(j.pct * 100)}%"></i></span>` : ''}</span></a>
+    ${st.state === 'downloading' ? `<form method="post" action="/item/${id}/download/cancel">${csrfField}<button class="ghost small">Cancel</button></form>` : ''}</li>` }).join('')}</ol>`
+}
 
 app.get('/item/:id/start', async (req, res) => {
   const item = await loadItem(req, res)
@@ -3594,6 +3701,7 @@ app.get('/status', (req, res) => {
     <h2>Active torrents</h2><div data-live="torrents">
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}</div>
+    ${CLOUD ? '' : `<h2 id="downloads">Downloads</h2><div data-live="downloads">${downloadsStatus()}</div>`}
     <h2 id="subtitles">Subtitles</h2><div data-live="subs">${subsStatus()}</div>
     <h2 id="artwork">Posters &amp; info</h2><div data-live="art">${artworkStatus()}</div>
     <h2>IMDb ratings</h2><div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
