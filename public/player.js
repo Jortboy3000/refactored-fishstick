@@ -609,4 +609,74 @@
       }).catch(function () {})
     }
   }
+
+  // ---- Watch together: one shared room; play, pause, seeking and the next episode happen for everyone
+  ;(function () {
+    var btn = $('party-btn'), panel = $('party-panel')
+    if (!btn || !panel || !info.party) return
+    var ss = function (k, v) { try { if (v === undefined) return sessionStorage.getItem(k); if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v) } catch (e) {} }
+    var me = ss('partyMe') || Math.random().toString(36).slice(2, 10); ss('partyMe', me)
+    var fromUrl = (/[?&]party=([a-f0-9]{8})\b/.exec(location.search) || [])[1]
+    var code = fromUrl || ss('party'), es = null, applying = 0, people = 1
+    var setPeople = function (n) {
+      people = n
+      $('party-people').textContent = n > 1 ? n + ' watching together' : 'Just you so far'
+      btn.classList.toggle('on', !!code)
+      var sp = btn.querySelector('span'); if (sp) sp.textContent = code ? (n > 1 ? n + ' together' : 'Together') : 'Together'
+    }
+    var post = function (url, body) { return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token }, body: JSON.stringify(body) }) }
+    var share = function () { post('/api/party/' + code, { me: me, id: info.id, idx: info.idx, pos: p.currentTime || 0, playing: !p.paused }).catch(function () {}) }
+    // Someone else did something: do the same here (and don't send it back)
+    function apply (st) {
+      if (st.id !== info.id || String(st.idx) !== String(info.idx)) {
+        applying = Date.now()
+        go({ id: st.id, idx: st.idx, url: '/item/' + encodeURIComponent(st.id) + '/view/' + st.idx + '?party=' + code })
+        pending = st
+        return
+      }
+      var target = st.pos + (st.playing ? st.age / 1000 : 0)
+      applying = Date.now()
+      if (Math.abs((p.currentTime || 0) - target) > 1.5) p.currentTime = target
+      if (st.playing && p.paused) { var pr = p.play(); if (pr && pr.catch) pr.catch(function () {}) } else if (!st.playing && !p.paused) p.pause()
+    }
+    var pending = null
+    p.addEventListener('loadedmetadata', function () { if (pending) { var st = pending; pending = null; st.age = 0; apply(st) } })
+    function join (first) {
+      if (es) es.close()
+      ss('party', code)
+      es = new EventSource('/api/party/' + code + '/events?me=' + me)
+      es.onmessage = function (e) {
+        var m = {}; try { m = JSON.parse(e.data) } catch (err) { return }
+        if (m.people) setPeople(m.people)
+        if (m.type !== 'state') return
+        if (first) {
+          first = false
+          // opened from the link: follow the room; came back here on your own: the room follows you
+          if (!fromUrl && (m.id !== info.id || String(m.idx) !== String(info.idx))) { share(); return }
+        }
+        apply(m)
+      }
+      es.onerror = function () { if (es.readyState === 2) { ss('party', null); code = null; setPeople(1) } }
+      $('party-link').value = location.origin + '/item/' + encodeURIComponent(info.id) + '/view/' + info.idx + '?party=' + code
+      setPeople(people)
+    }
+    ;['play', 'pause', 'seeked'].forEach(function (ev) {
+      p.addEventListener(ev, function () { if (code && !pending && Date.now() - applying > 800) share() })
+    })
+    btn.addEventListener('click', function () {
+      panel.hidden = !panel.hidden
+      if (panel.hidden || code) return
+      post('/api/party', { id: info.id, idx: info.idx, pos: p.currentTime || 0, playing: !p.paused }).then(function (r) { return r.json() }).then(function (j) {
+        code = j.code; join(false)
+        $('party-link').value = j.link
+      }).catch(function () { $('party-people').textContent = 'Couldn’t start it just now' })
+    })
+    $('party-close').onclick = function () { panel.hidden = true }
+    $('party-copy').onclick = function () {
+      var i = $('party-link'); i.select()
+      ;(navigator.clipboard ? navigator.clipboard.writeText(i.value) : Promise.reject()).catch(function () { document.execCommand('copy') })
+      this.textContent = 'Copied'
+    }
+    if (code) join(true)
+  })()
 })()

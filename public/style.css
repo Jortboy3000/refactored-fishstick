@@ -844,3 +844,9 @@ html.tv .card-box:focus-within .wl-btn { opacity: 1; }
 html.tv .rail { scroll-padding: 0 60px; padding-top: 10px; padding-bottom: 14px; }
 html.tv .eps li a:focus { outline-offset: -2px; background: rgba(255,255,255,.08); }
 html.tv .player-bar { opacity: 1 !important; }
+
+/* Watch together */
+.party-panel { max-width: 380px; }
+.party-link { display: flex; gap: 8px; margin: 10px 0; }
+.party-link input { flex: 1; min-width: 0; font-size: 13px; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.35); color: #fff; }
+#party-btn.on { color: #17c964; }

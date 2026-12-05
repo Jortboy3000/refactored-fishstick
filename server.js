@@ -623,6 +623,7 @@ const typeLabel = i => SOURCE_TYPE[i.src] || TYPE_LABEL[i.type]
 const hue = s => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 360
 
 const ICON = {
+  people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .7 3.2 2.4 3.5 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   cast: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.5a3.5 3.5 0 0 1 3.5 3.5M3 13.5a7.5 7.5 0 0 1 7.5 7.5M3 9.5A11.5 11.5 0 0 1 14.5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 7V5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
@@ -2279,6 +2280,7 @@ function playInfo (item, files, idx) {
     next,
     intro: intro ? { start: intro.start, end: intro.end } : null,
     series: k === 'video' && !next && !!(memberOf(item) || seriesOf(item.title)), // the player asks /api/next for the next episode
+    party: !CLOUD && !item.live,
     hls: k === 'video' && !item.live && !CLOUD ? `/hls/${item.id}/${idx}/index.m3u8` : '',
     note: [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
       ''].filter(Boolean).join(' ')
@@ -2435,6 +2437,62 @@ app.get('/api/next/:id/:idx', async (req, res) => {
   res.json(await seriesNext(item, Number(req.params.idx)).catch(() => null))
 })
 
+// ------------------------------------------------------------------ watch together
+// A shared link: everyone who opens it watches the same thing at the same moment. Play, pause,
+// skipping about and moving on to the next episode happen for all. Friends need to reach this
+// computer (same Wi-Fi, or Tailscale), so it's the PC version only: the web version runs on many
+// separate machines that can't share a room.
+const parties = new Map() // code -> { id, idx, playing, pos, at, clients: Map(clientId -> res), touched }
+const partyState = r => ({ type: 'state', id: r.id, idx: r.idx, playing: r.playing, pos: r.pos, age: Date.now() - r.at, people: r.clients.size })
+function partySend (r, msg, except) {
+  const line = `data: ${JSON.stringify(msg)}\n\n`
+  for (const [cid, res] of r.clients) if (cid !== except) { res.write(line); res.flush?.() }
+}
+setInterval(() => { for (const [code, r] of parties) if (!r.clients.size && Date.now() - r.touched > 6 * 3600_000) parties.delete(code) }, 600_000).unref()
+app.post('/api/party', express.json({ limit: '1kb' }), inProfile, (req, res) => {
+  if (CLOUD) return res.sendStatus(404)
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const item = find(String(req.body?.id || ''))
+  if (!item) return res.sendStatus(404)
+  let code; do code = crypto.randomBytes(4).toString('hex'); while (parties.has(code))
+  const idx = Number(req.body.idx) || 0
+  parties.set(code, { id: item.id, idx, playing: !!req.body.playing, pos: Number(req.body.pos) || 0, at: Date.now(), clients: new Map(), touched: Date.now() })
+  // a link friends can open: this computer's Wi-Fi address when you're on it here
+  const host = req.get('host') || ''
+  const base = /^(localhost|127\.|\[::1\])/.test(host) ? lanUrls()[0] || `http://${host}` : `${req.protocol}://${host}`
+  res.json({ code, link: `${base}/item/${encodeURIComponent(item.id)}/view/${idx}?party=${code}` })
+})
+app.get('/api/party/:code/events', (req, res) => {
+  const r = parties.get(req.params.code)
+  if (!r) return res.sendStatus(404)
+  const cid = String(req.query.me || '').slice(0, 20) || crypto.randomBytes(4).toString('hex')
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
+  res.flushHeaders?.()
+  r.clients.set(cid, res)
+  r.touched = Date.now()
+  res.write(`data: ${JSON.stringify(partyState(r))}\n\n`); res.flush?.()
+  partySend(r, { type: 'people', people: r.clients.size }, cid)
+  const ping = setInterval(() => { res.write(': ping\n\n'); res.flush?.() }, 25_000)
+  req.on('close', () => {
+    clearInterval(ping)
+    if (r.clients.get(cid) === res) r.clients.delete(cid)
+    partySend(r, { type: 'people', people: r.clients.size })
+  })
+})
+app.post('/api/party/:code', express.json({ limit: '1kb' }), inProfile, (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const r = parties.get(req.params.code)
+  if (!r) return res.sendStatus(404)
+  const b = req.body || {}
+  if (b.id && b.id !== r.id) { if (!find(String(b.id)) && !/^r\.[a-z-]+\.[A-Za-z0-9_-]+$/.test(String(b.id))) return res.sendStatus(400); r.id = String(b.id) }
+  if (b.idx != null) r.idx = Number(b.idx) || 0
+  r.playing = !!b.playing
+  r.pos = Math.max(0, Number(b.pos) || 0)
+  r.at = Date.now(); r.touched = r.at
+  partySend(r, partyState(r), String(b.me || ''))
+  res.sendStatus(204)
+})
+
 // "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
 app.post('/api/intro', express.json({ limit: '1kb' }), inProfile, (req, res) => {
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
@@ -2467,6 +2525,7 @@ app.get('/item/:id/view/:idx', async (req, res) => {
       <a class="tool" id="prev-link" href="${info.prev || '#'}" title="Previous" aria-label="Previous"${info.prev ? '' : ' hidden'}>${ICON.prev}</a>
       <button type="button" class="tool" id="cast-btn" title="Play on TV" aria-label="Play on TV">${ICON.cast}</button>
       <button type="button" class="tool speed" id="speed" title="Playback speed">1×</button>
+      ${CLOUD || item.live ? '' : `<button type="button" class="tool" id="party-btn" title="Watch together" aria-label="Watch together">${ICON.people}<span>Together</span></button>`}
       <a class="tool" id="next-link" href="${info.next?.url || '#'}" title="Next (N)" aria-label="Next"${info.next ? '' : ' hidden'}>${ICON.next}<span>Next</span></a></div>`
     const tracks = info.tracks.map((t, n) => `<track kind="subtitles" src="${esc(t.src)}" label="${esc(t.label)}"${t.lang ? ` srclang="${esc(t.lang)}"` : ''}${n === 0 ? ' default' : ''}>`).join('')
     const attrs = `id="player" controls autoplay preload="auto"${info.compat === 'no' || info.compat === 'hevc' || info.where !== 'here' ? '' : ` src="${info.src}"`} data-info="${esc(JSON.stringify(info))}"`
@@ -2483,7 +2542,13 @@ app.get('/item/:id/view/:idx', async (req, res) => {
         <div class="cast-ctrls"><button type="button" class="ghost" id="cast-back" aria-label="Back 10 seconds">−10</button><button type="button" class="btn primary" id="cast-toggle">Pause</button><button type="button" class="ghost" id="cast-fwd" aria-label="Forward 30 seconds">+30</button></div>
         <label class="cast-vol"><span class="muted small">Volume</span><input type="range" id="cast-vol" min="0" max="100" value="50"></label>
         <div class="btns"><button type="button" class="btn" id="cast-stop">Stop and watch here</button><button type="button" class="ghost small" id="cast-next-btn" hidden>Next episode</button></div></div></div>`
-    const extras = castUi + `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
+    const partyUi = CLOUD ? '' : `<div id="party-panel" class="cast-panel party-panel" role="dialog" aria-label="Watch together" hidden>
+        <div class="cast-head"><b>Watch together</b><button type="button" class="ghost small" id="party-close" aria-label="Close">✕</button></div>
+        <p class="muted small" id="party-intro">Send this link to whoever's watching with you. Play, pause and skipping happen for everyone, and the next episode too.</p>
+        <div class="party-link"><input id="party-link" readonly aria-label="Link to share"><button type="button" class="small" id="party-copy">Copy</button></div>
+        <p class="small"><b id="party-people">Just you so far</b></p>
+        <p class="muted small">They need to be on the same Wi-Fi as this computer, or use Stream away from home (see Phone).</p></div>`
+    const extras = castUi + partyUi + `<div id="upnext" class="upnext" hidden></div><button type="button" id="skip-intro" class="skip-btn" hidden>Skip intro ${ICON.next}</button><button type="button" id="next-ep" class="skip-btn" hidden>Next episode ${ICON.next}</button>`
     const body = k === 'video'
       ? `<div class="stage"><video ${attrs} playsinline>${tracks}</video>${extras}
          <div id="converting" class="converting" hidden><span class="spinner"></span><span>Converting for this device…</span></div>
