@@ -353,3 +353,31 @@ document.querySelectorAll('[data-dl]').forEach(function (el) {
   // ones that failed before this script ran
   document.querySelectorAll('.art img, .detail-art img').forEach(function (img) { if (img.complete && (!img.naturalWidth || img.naturalWidth < 60)) swap(img) })
 })()
+
+// "⋯" menus close when you click elsewhere
+document.addEventListener('click', function (e) {
+  document.querySelectorAll('details.more-menu[open]').forEach(function (d) { if (!d.contains(e.target)) d.open = false })
+})
+
+// Slow pages (series, Discover) show a bar along the top while the next page is on its way
+;(function () {
+  var bar, timer
+  function start () {
+    clearTimeout(timer)
+    timer = setTimeout(function () {
+      if (!bar) { bar = document.createElement('div'); bar.id = 'loadbar'; document.body.appendChild(bar) }
+      bar.className = ''; void bar.offsetWidth; bar.className = 'go'
+    }, 250)
+  }
+  function stop () { clearTimeout(timer); if (bar) bar.className = '' }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href]')
+    if (a && a.getAttribute('href').charAt(0) === '#') return
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target || a.hasAttribute('download')) return
+    var u = new URL(a.href, location.href)
+    if (u.origin !== location.origin || (u.pathname === location.pathname && u.search === location.search) || /^\/(stream|subs|art|cover)\//.test(u.pathname)) return
+    start()
+  })
+  document.addEventListener('submit', function (e) { setTimeout(function () { if (!e.defaultPrevented) start() }, 0) })
+  window.addEventListener('pageshow', stop)
+})()

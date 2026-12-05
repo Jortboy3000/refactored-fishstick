@@ -978,7 +978,7 @@ app.use((req, res, next) => {
     <p><a class="btn primary" href="/discover">Discover free films</a></p></div>`))
 })
 // What a child can do on their own
-const KIDS_GET_BLOCK = /^\/(add|status|tidy|phone|profiles|kids\/more)\b/
+const KIDS_GET_BLOCK = /^\/(add|status|settings|tidy|phone|profiles|kids\/more)\b/
 const KIDS_POST_OK = /^\/(api\/(progress|continue|watchlist|foryou\/nope|cast\/|intro|party\/)|item\/[^/]+\/continue$|series\/[^/]+\/follow$|grownup$|logout$)/
 app.use((req, res, next) => {
   if (!kidsMode() || grownUp(req) || req.cast || internal(req)) return next()
@@ -1180,6 +1180,16 @@ function heroFacts (item, cont) {
   return `<div class="facts">${r ? `<span class="chip imdb"><b>IMDb</b> ★ ${r.rating.toFixed(1)}</span>` : ''}<span>${[left, ...bits].filter(Boolean).map(b => esc(String(b))).join(' · ')}</span></div>`
 }
 
+// Home rows, leaving out a row whose posters are all in a row above it (a small library would
+// otherwise show the same few things under "Recently added" and "Movies & TV")
+function rowsOnce (list) {
+  const shownIds = new Set()
+  return list.map(([title, items, more, opts]) => {
+    if (!items.length || items.every(i => shownIds.has(i.id))) return ''
+    items.forEach(i => shownIds.add(i.id))
+    return row(title, items, more, opts)
+  }).join('')
+}
 app.get('/', (req, res) => {
   const q = (req.query.q || '').toString().trim()
   const type = TYPES.includes(req.query.type) ? req.query.type : ''
@@ -1241,14 +1251,15 @@ app.get('/', (req, res) => {
   res.send(page('Home', hero + `<div class="rows">
     ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: c.next ? undefined : filePct(c.f), sub: contSub(c), href: `/item/${i.id}/view/${c.idx}`, drop: true } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
-    ${me().follows.length ? '<div data-following aria-live="polite"></div>' : ''}
+    ${me().follows.length ? `<div data-following aria-live="polite"><section class="shelf foryou-wait"><div class="shelf-head"><h2>Following</h2><span class="muted small">checking for new episodes…</span></div><div class="rail">${'<div class="card-box"><div class="art skeleton"></div></div>'.repeat(Math.min(6, me().follows.length))}</div></section></div>` : ''}
     <div data-foryou aria-live="polite"><section class="shelf foryou-wait"><div class="shelf-head"><h2>For you</h2><span class="muted small">finding picks…</span></div><div class="rail">${'<div class="card-box"><div class="art skeleton"></div></div>'.repeat(6)}</div></section></div>
     ${collections.all().filter(c => c.home).map(c => row(c.name, collItems(c).map(x => x.i).slice(0, 30), collLink(c), i => ({ sub: watched(i) ? 'Watched' : '', pct: progressPct(i) }))).join('')}
-    ${row('Recently added', foldSeries(recent).slice(0, 20), null, seriesCardOpts)}
-    ${topRated.length >= 4 ? row('Top rated', topRated, '/?type=video&sort=best') : ''}
-    ${row('Movies & TV', foldSeries(rankItems(recent.filter(i => i.type === 'video'), {}, { sorts: ['best'], defaultSort: 'best' }).list.map(e => e.i)).slice(0, 30), '/?type=video', seriesCardOpts)}
-    ${row('Music', byType('audio'), '/?type=audio')}
-    ${row('Books', byType('book'), '/?type=book')}
+    ${rowsOnce([
+      ['Recently added', foldSeries(recent).slice(0, 20), null, seriesCardOpts],
+      ['Top rated', topRated.length >= 4 ? topRated : [], '/?type=video&sort=best'],
+      ['Movies & TV', foldSeries(rankItems(recent.filter(i => i.type === 'video'), {}, { sorts: ['best'], defaultSort: 'best' }).list.map(e => e.i)).slice(0, 30), '/?type=video', seriesCardOpts],
+      ['Music', byType('audio'), '/?type=audio'],
+      ['Books', byType('book'), '/?type=book']])}
     ${row('Not opened yet', pending, null, () => ({ sub: 'Type is detected when opened' }))}
     ${row('Other', byType('other'), '/?type=other')}
     ${(t => t ? `<p class="home-stats"><a href="/stats">${avatar(meProfile())}<span>${fmtDur(t)} watched this month</span><b>Your stats →</b></a></p>` : `<p class="home-stats"><a href="/stats">See your stats →</a></p>`)(watchLog.summary(meProfile().id, 'month').total)}</div>`, { nav: 'home', cls: 'has-hero' }))
@@ -1453,6 +1464,8 @@ function startTarget (item, files) {
   return pick ? `/item/${item.id}/view/${pick.idx}` : `/item/${item.id}`
 }
 
+// "⋯" on a title's page: the things you rarely need (remove, forget my place, adult, kids, IMDb match)
+const moreMenu = (actions, extra = '') => /<(form|a) /.test(actions + extra) ? `<details class="more-menu"><summary class="btn" aria-label="More actions" title="More">⋯</summary><div class="menu-pop">${actions}${extra}</div></details>` : ''
 function itemHero (item, inner) {
   const [top, rest] = Array.isArray(inner) ? inner : [inner, '']
   const cover = coverUrl(item)
@@ -1478,8 +1491,10 @@ function subsPanel (item, files, media) {
         <label class="check"><input type="checkbox" name="translate" value="1"${job?.translate ? ' checked' : ''}> Translate to English</label>
         ${have ? '<label class="check"><input type="checkbox" name="redo" value="1"> Redo ones that have subtitles</label>' : ''}
         <button class="small${have < videos.length ? ' primary' : ''}">${have < videos.length ? 'Make subtitles' : 'Make again'}</button></form>`
-  return `<section class="subs-panel" id="subtitles"><h3>Subtitles</h3><p class="muted small">${summary} ${have < videos.length ? 'Built-in subtitle tracks are used if the file has them; otherwise the speech is transcribed on this computer with Whisper.' : ''}</p>
-    ${job ? `<p class="subs-status ${esc(job.state)}" data-subs-poll="${busy ? item.id : ''}">${esc(jobText(job))}</p>` : ''}${form}</section>`
+  // one line until you need it (open while subtitles are being made)
+  if (CLOUD) return ''
+  return `<details class="subs-panel" id="subtitles"${busy ? ' open' : ''}><summary><b>Subtitles</b> <span class="muted small">${summary}</span></summary><p class="muted small">${have < videos.length ? 'Built-in subtitle tracks are used if the file has them; otherwise the speech is transcribed on this computer with Whisper.' : ''}</p>
+    ${job ? `<p class="subs-status ${esc(job.state)}" data-subs-poll="${busy ? item.id : ''}">${esc(jobText(job))}</p>` : ''}${form}</details>`
 }
 
 app.get('/item/:id', async (req, res) => {
@@ -1505,7 +1520,7 @@ app.get('/item/:id', async (req, res) => {
        <span class="v-tags">${v === best ? '<span class="chip fast">Fastest</span>' : ''}${v === item ? '<span class="muted small">this one</span>' : ''}</span></a></li>`).join('')}</ul></div>`
   })() : ''
   const saved = inLibrary(item.id)
-  const actions = `<div class="item-actions">
+  const actions = `<div class="item-actions menu-list">
     ${isTorrent ? `<form method="post" action="/item/${item.id}/stop">${csrfField}<button class="ghost small">Stop &amp; clear cache</button></form>` : ''}
     ${saved ? `<form method="post" action="/item/${item.id}/delete">${csrfField}<button class="ghost small danger">${item.origin === 'upload' ? 'Delete upload' : 'Remove from library'}</button></form>` : ''}
     ${item.link ? `<a class="ghost small btn" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">View on ${esc(SOURCE[item.src]?.name || 'source site')} ↗</a>` : ''}
@@ -1590,8 +1605,8 @@ app.get('/item/:id', async (req, res) => {
   const saveBtn = item.origin === 'remote' && !saved ? `<form method="post" action="/item/${item.id}/save" class="inline">${csrfField}<button class="ghost">${ICON.plus} Add to library</button></form>` : item.origin === 'remote' ? '<span class="chip">✓ In your library</span>' : ''
   const fileInfo = [originName(item), rows.length > 1 ? `${rows.length} files` : '', total ? fmtBytes(total) : ''].filter(Boolean).join(' · ')
   res.send(page(item.title, itemHero(item, [chips(isTorrent ? stats(loaded.get(item.id)) : ''), `<div class="btns">${media.length ? `<a class="btn primary" href="${startTarget(item, files)}">${ICON.play} ${resumeLabel}</a>` : ''}
-    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : downloadBtn(item, files) + collPicker(item, req.query.coll) + saveBtn}</div>${kid ? '' : collChips(item)}${desc}${kid ? '' : imdbFix}`]) +
-    `<div class="detail-list" id="eps"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2>${(s => s && item.type === 'video' ? `<p class="series-link"><a class="link" href="${esc(seriesHref(s.name, s.key))}">All seasons of ${esc(s.name)} →</a></p>` : '')(seriesOf(item.name || item.title))}${seasonTabs}<ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media) + actions}</div>`))
+    ${audioCount > 1 ? `<a class="btn" href="/item/${item.id}/play">${ICON.play} Play all ${audioCount}</a>` : ''}${listBtn}${kid ? '' : downloadBtn(item, files) + collPicker(item, req.query.coll) + saveBtn + moreMenu(actions, imdbFix)}</div>${kid ? '' : collChips(item)}${desc}`]) +
+    `<div class="detail-list" id="eps"><h2>${label} <span class="muted small">${esc(fileInfo)}</span></h2>${(s => s && item.type === 'video' ? `<p class="series-link"><a class="link" href="${esc(seriesHref(s.name, s.key))}">All seasons of ${esc(s.name)} →</a></p>` : '')(seriesOf(item.name || item.title))}${seasonTabs}<ol class="eps">${list || '<li class="muted">No playable files found.</li>'}</ol>${kid ? '' : versionList + subsPanel(item, files, media)}</div>`))
 })
 
 // ------------------------------------------------------------------ download for later
@@ -2647,10 +2662,10 @@ app.post('/artwork/key', checkCsrf, async (req, res) => {
     await art.setTmdbKey(req.body.key)
     art.retryMissing(!!req.body.key) // with a key, redo everything for better posters and backdrops
     artworkSoon()
-    res.redirect('/status#artwork')
-  } catch (e) { res.status(400).send(errorPage(e.message, '/status#artwork')) }
+    res.redirect('/settings#posters')
+  } catch (e) { res.status(400).send(errorPage(e.message, '/settings#posters')) }
 })
-app.post('/artwork/retry', checkCsrf, (req, res) => { art.retryMissing(req.body.all === '1'); artworkSoon(); res.redirect('/status#artwork') })
+app.post('/artwork/retry', checkCsrf, (req, res) => { art.retryMissing(req.body.all === '1'); artworkSoon(); res.redirect('/settings#posters') })
 
 // Subtitles made by the app
 app.get('/gensubs/:id/:name', (req, res) => {
@@ -2797,7 +2812,7 @@ app.post('/item/:id/imdb', checkCsrf, (req, res) => {
   res.redirect(`/item/${req.params.id}?manage=1`)
 })
 
-app.post('/imdb/refresh', checkCsrf, (req, res) => { imdb.refresh(); res.redirect('/status') })
+app.post('/imdb/refresh', checkCsrf, (req, res) => { imdb.refresh(); res.redirect('/settings#imdb') })
 
 // Cache what sources return for a while so browsing stays quick
 const found = new Map() // key -> { at, results, error }
@@ -2865,13 +2880,22 @@ app.get('/discover', async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 200)
   const one = SOURCE[req.query.src] && VISIBLE.includes(SOURCE[req.query.src]) ? SOURCE[req.query.src] : null
   const best = req.query.src === 'best'
-  const chips = `<div class="source-chips"><a class="tab${one || best ? '' : ' on'}" href="/discover${q ? '?q=' + encodeURIComponent(q) : ''}">All sources</a>
-    <a class="tab${best ? ' on' : ''}" href="/discover?src=best${q ? '&q=' + encodeURIComponent(q) : ''}">★ Top rated</a>
-    ${VISIBLE.map(s => `<a class="tab${one === s ? ' on' : ''}" href="/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}">${esc(s.name)}</a>`).join('')}</div>`
+  // Watch / Listen / Read: one kind at a time, so the page is a few strong rows, not twenty-five
+  const KINDS = [['watch', 'Watch', 'video'], ['listen', 'Listen', 'audio'], ['read', 'Read', 'book']]
+  // a search from elsewhere (no kind picked) looks everywhere first
+  if (q) KINDS.unshift(['all', 'Everything', null])
+  const kindKey = (KINDS.find(k => k[0] === req.query.kind) || KINDS.find(k => one && k[2] === one.type) || KINDS[0])[0]
+  const kindType = KINDS.find(k => k[0] === kindKey)[2]
+  const ofKind = s => !kindType || s.type === kindType
+  const qs = q ? '&q=' + encodeURIComponent(q) : ''
+  const tabs = `<nav class="kind-tabs" aria-label="Kinds">${KINDS.map(([k, l]) => `<a href="/discover?kind=${k}${qs}"${k === kindKey && !best && !one ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`
+  const bySource = `<details class="by-source"><summary>Browse by source</summary><div class="source-chips">${kindType !== 'audio' && kindType !== 'book' ? `<a class="tab${best ? ' on' : ''}" href="/discover?src=best${qs}">★ Top rated</a>` : ''}
+    ${VISIBLE.filter(ofKind).map(s => `<a class="tab${one === s ? ' on' : ''}" href="/discover?src=${s.key}${qs}">${esc(s.name)}</a>`).join('')}</div></details>`
   const head = `<div class="discover-head"><h1>Discover</h1>
-    <p class="muted">Free films, TV, music, radio, podcasts, audiobooks and books from open online libraries. Play anything instantly or add it to your library.</p>
-    <form class="discover-search" action="/discover" method="get">${one || best ? `<input type="hidden" name="src" value="${best ? 'best' : one.key}">` : ''}
-      ${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${one ? esc(one.name) : 'everything'}…" aria-label="Search online sources"><button class="primary">Search</button></form>${chips}${q ? '' : genreChips(null)}</div>`
+    <p class="muted">Free films, TV, music, radio, podcasts, audiobooks and books from open online libraries. Play anything straight away, or keep it in your library.</p>
+    <form class="discover-search" action="/discover" method="get">${one || best ? `<input type="hidden" name="src" value="${best ? 'best' : one.key}">` : `<input type="hidden" name="kind" value="${kindKey}">`}
+      ${ICON.search}<input name="q" value="${esc(q)}" placeholder="Search ${one ? esc(one.name) : best ? 'top rated films' : kindKey === 'all' ? 'everything' : kindKey === 'watch' ? 'films and TV' : kindKey === 'listen' ? 'music, radio and podcasts' : 'books'}…" aria-label="Search online sources"><button class="primary">Search</button></form>
+    ${tabs}${one || best ? `<p class="muted small source-back"><a class="link" href="/discover?kind=${kindKey}${qs}">← All of ${KINDS.find(k => k[0] === kindKey)[1]}</a></p>` : ''}${q || kindType !== 'video' || one || best ? '' : genreChips(null)}</div>`
 
   if (one || best) {
     const src = best ? { key: 'best', name: 'Top rated', blurb: 'The best-rated films and shows from every free film source, by IMDb rating', type: 'video' } : one
@@ -2882,13 +2906,13 @@ app.get('/discover', async (req, res) => {
     return res.send(page('Discover', `${head}<div class="browse"><h2>${esc(src.name)}${q ? ` · “${esc(q)}”` : ''}</h2><p class="muted">${esc(src.blurb)}</p>
       ${r.error ? `<p class="error">${esc(src.name)} is unavailable: ${esc(r.error)}</p>` : r.results.length
         ? `${r.results.length > 1 ? filterBar('/discover', hidden, rk) : ''}${rk.list.length ? `<div class="grid">${rk.list.map(e => discoverCard(e.x, square)).join('')}</div>` : '<p class="empty">Nothing matches these filters.</p>'}`
-        : '<p class="empty">Nothing found.</p>'}</div>`,
+        : '<p class="empty">Nothing found.</p>'}${bySource}</div>`,
     { nav: 'discover' }))
   }
 
   // All sources at once, one row each
-  const docs = q ? null : searchSource(genreSource(GENRE.Documentary), '') // a row of documentaries near the top
-  const all = await Promise.all(VISIBLE.map(async s => ({ s, r: await searchSource(s, q) })))
+  const docs = q || kindType !== 'video' ? null : searchSource(genreSource(GENRE.Documentary), '') // a row of documentaries near the top
+  const all = await Promise.all(VISIBLE.filter(ofKind).map(async s => ({ s, r: await searchSource(s, q) })))
   const rows = all.map(({ s, r }) => {
     const more = `/discover?src=${s.key}${q ? '&q=' + encodeURIComponent(q) : ''}`
     if (r.error || !r.results.length) return ''
@@ -2907,7 +2931,7 @@ app.get('/discover', async (req, res) => {
   const docList = docR && !docR.error ? rankItems(docR.results, {}, { sorts: ['best'], defaultSort: 'best', toItem: asItem, dedupe: true }).list : []
   const docRow = docList.length >= 4 ? `<section class="shelf"><div class="shelf-head"><h2>Documentaries</h2><span class="muted small">${esc(GENRE.Documentary.blurb)}</span><a href="${genreLink(GENRE.Documentary)}">See all</a></div>
       <div class="rail">${docList.slice(0, 16).map(e => discoverCard(e.x, false)).join('')}</div></section>` : ''
-  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${docRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}</div>`, { nav: 'discover' }))
+  res.send(page('Discover', `${head}<div class="rows discover-rows">${topRow}${docRow}${rows || '<p class="empty narrow-page">Nothing found anywhere. Try different words.</p>'}${downNote}<div class="shelf-note">${bySource}</div></div>`, { nav: 'discover' }))
 })
 
 // ------------------------------------------------------------------ series
@@ -3509,8 +3533,11 @@ setInterval(warmDiscover, 50 * 60_000).unref()
 // ------------------------------------------------------------------ status
 function artworkStatus () {
   const s = art.status()
-  return `<p class="muted">${s.found} of ${s.checked} titles have posters or details${s.pending ? ` · looking up ${s.pending} more…` : ''}.
-    Movies &amp; shows come from ${s.tmdb ? 'TMDB, then Wikipedia' : 'Wikipedia'}, albums from MusicBrainz, books from Open Library, and your own videos get a frame from the video.</p>
+  return `<p class="muted">${s.found} of ${s.checked} titles have posters or details${s.pending ? ` · looking up ${s.pending} more…` : ''}. <a class="link" href="/settings#posters">Poster settings</a></p>`
+}
+function artworkSettings () {
+  const s = art.status()
+  return `<p class="muted">Movies &amp; shows come from ${s.tmdb ? 'TMDB, then Wikipedia' : 'Wikipedia'} (TV shows also from TVmaze), albums from MusicBrainz, books from Open Library, and your own videos get a frame from the video.</p>
     <form method="post" action="/artwork/key" class="subs-form">${csrfField}
       <label class="sel"><span>TMDB key</span><input name="key" type="password" autocomplete="off" placeholder="${s.tmdb ? 'Saved (paste a new one to change, or leave empty to remove)' : 'Optional: for sharper posters, backdrops and cast'}" style="min-width:300px"></label>
       <button class="small">Save</button></form>
@@ -3528,8 +3555,12 @@ function subsStatus () {
   return `${t.ffmpeg ? '' : '<p class="error">ffmpeg isn’t installed, so subtitles can’t be made. See the README.</p>'}
     ${active.length ? `<ol class="eps subs-jobs">${active.map(li).join('')}</ol>` : '<p class="muted">Nothing being made right now.</p>'}
     ${recent.length ? `<details class="subs-recent"><summary class="muted small">Recently finished (${recent.length})</summary><ol class="eps subs-jobs">${recent.map(li).join('')}</ol>
-      <form method="post" action="/subs/clear">${csrfField}<button class="ghost small">Clear finished</button></form></details>` : ''}
-    <form method="post" action="/subs/auto" class="subs-form auto-form">${csrfField}
+      <form method="post" action="/subs/clear">${csrfField}<button class="ghost small">Clear finished</button></form></details>` : ''}`
+}
+function subsSettings () {
+  const t = subs.tools()
+  return `${t.ffmpeg ? '' : '<p class="error">ffmpeg isn’t installed, so subtitles can’t be made. See the README.</p>'}
+        <form method="post" action="/subs/auto" class="subs-form auto-form">${csrfField}
       <label class="check"><input type="checkbox" name="on" value="1"${auto.on ? ' checked' : ''}> <b>Automatically make subtitles for new movies &amp; shows</b></label>
       <label class="sel"><span>Spoken language</span>${LANG_FIELD(auto.lang)}</label>
       <label class="check"><input type="checkbox" name="translate" value="1"${auto.translate ? ' checked' : ''}> Translate to English</label>
@@ -3792,24 +3823,37 @@ app.get('/status', (req, res) => {
       <span class="chips">${t ? stats(t) : '<span class="chip">starting…</span>'}</span></a></li>`
   })
   const count = t => catalog.filter(i => i.type === t).length
-  res.send(page('Status', `<div class="narrow-page"><h1>Status</h1>
+  res.send(page('Status', `<div class="narrow-page"><div class="page-head"><h1>Status</h1><a class="btn small ghost" href="/settings">⚙ Settings</a></div>
     <div class="tiles" data-live="tiles"><div class="tile"><b>↓ ${fmtBytes(client.downloadSpeed)}/s</b><span>Download</span></div>
     <div class="tile"><b>↑ ${fmtBytes(client.uploadSpeed)}/s</b><span>Upload</span></div>
     <div class="tile"><b>${active.size}</b><span>Active torrents</span></div>
     <div class="tile"><b>${catalog.length}</b><span>In library</span></div></div>
-    ${process.env.STREAM_VERSION ? `<p class="muted small">Stream ${esc(process.env.STREAM_VERSION)} for Windows. Updates show up by the Stream icon next to the clock.</p>` : ''}
     <h2>Active torrents</h2><div data-live="torrents">
     ${rows.length ? `<ol class="eps">${rows.join('')}</ol>` : '<p class="muted">Nothing running. Torrents start when you open one.</p>'}
     ${rows.length ? `<form method="post" action="/stop-all">${csrfField}<button class="ghost">Stop all</button></form>` : ''}</div>
     ${CLOUD ? '' : `<h2 id="downloads">Downloads</h2><div data-live="downloads">${downloadsStatus()}</div>`}
     <h2 id="subtitles">Subtitles</h2><div data-live="subs">${subsStatus()}</div>
     <h2 id="artwork">Posters &amp; info</h2><div data-live="art">${artworkStatus()}</div>
-    <h2>IMDb ratings</h2><div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
-    ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}</div>
-    <h2>TV mode</h2><p class="muted">A big-screen Stream for a TV or a computer plugged into one: move with the arrow keys or a TV remote, OK to choose, Back to go back. Smart TVs and TV sticks get it by themselves.</p>
-    <p><a class="btn small" href="/?tv=1">Turn on TV mode</a> <a class="btn small ghost" href="/status?tv=0">Turn it off</a></p>
     <h2>Library</h2><p><a class="btn small" href="/tidy">Library check: bad files, duplicates, names →</a> <a class="btn small" href="/stats">Stats: what everyone watches →</a></p><p class="muted" data-live="library">${count('video')} movies &amp; TV · ${count('audio')} music · ${count('book')} book${count('book') === 1 ? '' : 's'} · ${count('other') + count('auto')} other · ${folders.length} folder${folders.length === 1 ? '' : 's'} watched</p></div>`,
   { nav: 'status' }))
+})
+
+// ------------------------------------------------------------------ settings
+// Everything you set once, in one place (Status is for what's happening right now)
+app.get('/settings', (req, res) => {
+  const sec = (id, title, body) => `<section class="set-sec" id="${id}"><h2>${title}</h2>${body}</section>`
+  res.send(page('Settings', `<div class="narrow-page settings"><h1>Settings</h1>
+    ${sec('tv', 'TV mode', `<p class="muted">A big-screen Stream for a TV or a computer plugged into one: move with the arrow keys or a TV remote, OK to choose, Back to go back. Smart TVs and TV sticks get it by themselves. This is remembered on each screen.</p>
+      <p class="btns"><a class="btn small" href="/?tv=1">Turn on here</a><a class="btn small ghost" href="/settings?tv=0">Turn off here</a></p>`)}
+    ${sec('people', 'People', `<p class="muted">Everyone gets their own My List, Continue watching and shows they follow. Kids get a simpler Stream with an age limit.</p><p class="btns"><a class="btn small" href="/profiles?edit=1">Edit people</a></p>`)}
+    ${sec('posters', 'Posters &amp; info', artworkSettings())}
+    ${CLOUD ? '' : sec('subtitles', 'Subtitles', subsSettings())}
+    ${sec('imdb', 'IMDb ratings', `<div data-live="imdb"><p class="muted">${(s => s.state === 'ready' ? `${s.count.toLocaleString()} titles, updated ${new Date(s.builtAt).toLocaleDateString()}. Refreshed automatically every week.` : s.state === 'building' || s.state === 'loading' ? 'Downloading IMDb’s data files (about 240 MB, takes a minute or two)…' : s.state === 'error' ? `Couldn’t download IMDb’s data: ${esc(s.error)}` : process.env.IMDB === 'off' ? 'Turned off (IMDB=off).' : 'Not downloaded yet.')(imdb.status())}${imdb.status().error && imdb.status().state === 'ready' ? ` Last refresh failed: ${esc(imdb.status().error)}` : ''}</p>
+    ${process.env.IMDB !== 'off' && imdb.status().state !== 'building' ? `<form method="post" action="/imdb/refresh">${csrfField}<button class="ghost small">${imdb.status().state === 'ready' ? 'Refresh now' : 'Download now'}</button></form>` : ''}</div>`)}
+    ${CLOUD ? '' : sec('phone', 'Phones and away from home', `<p class="muted">Use Stream on your phone on the same Wi-Fi, or anywhere with Tailscale.</p><p class="btns"><a class="btn small" href="/phone">Set it up</a></p>`)}
+    ${sec('library', 'Library', `<p class="btns"><a class="btn small" href="/tidy">Library check: bad files, duplicates, names</a><a class="btn small" href="/stats">Stats</a>${CLOUD ? '' : '<a class="btn small" href="/add">Folders and adding</a>'}</p>`)}
+    ${sec('about', 'About', `<p class="muted">${process.env.STREAM_VERSION ? `Stream ${esc(process.env.STREAM_VERSION)} for Windows. Updates show up by the Stream icon next to the clock.` : CLOUD ? 'Stream on the web.' : 'Stream.'} Free and legal sources only: open libraries, public domain and Creative Commons.</p>`)}
+  </div>`, { nav: 'settings' }))
 })
 
 app.post('/stop-all', checkCsrf, async (req, res) => {
@@ -3854,7 +3898,7 @@ app.post('/subs/auto', checkCsrf, (req, res) => {
   if (on && !auto.on) autoSnapshot() // only videos added from now on
   auto = { ...auto, on, lang: subs.LANGS[req.body.lang] ? String(req.body.lang) : auto.lang, translate: req.body.translate === '1' }
   saveAuto()
-  res.redirect('/status#subtitles')
+  res.redirect('/settings#subtitles')
 })
 
 // ------------------------------------------------------------------ artwork
