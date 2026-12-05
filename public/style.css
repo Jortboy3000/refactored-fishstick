@@ -813,3 +813,17 @@ body.kids .home-stats { display: none; }
 .series-link { margin: -4px 0 12px; }
 .series-facts { margin-top: 10px; color: #cfcfd8; font-size: .95rem; }
 .series-facts b { color: #fff; font-weight: 600; }
+
+/* Series: Follow, Fill the gaps */
+.btn.on { background: rgba(255,255,255,.16); }
+.eps-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.eps-head h2 { margin: 0; }
+.fill-gaps svg { width: 16px; height: 16px; }
+.fill-gaps:disabled { opacity: .8; cursor: progress; }
+.eps li.missing.looking .find-state { color: var(--accent, #e50914); opacity: 1; animation: pulse 1.2s ease-in-out infinite; }
+.eps li.found { background: rgba(23,201,100,.08); }
+.eps li.found .muted { color: #17c964; }
+@keyframes pulse { 50% { opacity: .45; } }
+form button.follow-btn { background: rgba(109,109,120,.55); color: #fff; }
+form button.follow-btn:hover { background: rgba(109,109,120,.4); }
+form button.follow-btn.on { background: rgba(255,255,255,.16); }

@@ -153,7 +153,7 @@ export function inShow (title, k) {
 // Season and episode written out in a title: "Season 7, Episode 23", "S01- Ep.29", "Ep 2x08"
 export function looseEp (title) {
   const t = String(title)
-  let m = /\bseason\s*(\d{1,2})\s*,?\s*episode\s*(\d{1,3})\b/i.exec(t) || /\bs(\d{1,2})\s*-?\s*e(?:p\.?)?\s*(\d{1,3})\b/i.exec(t) || /\b(\d{1,2})x(\d{2,3})\b/.exec(t)
+  let m = /\bseason\s*(\d{1,2})\s*,?\s*episode\s*(\d{1,3})\b/i.exec(t) || /\bs\s?(\d{1,2})\s*-?\s*e(?:p\.?)?\s*(\d{1,3})\b/i.exec(t) || /\b(\d{1,2})x(\d{2,3})\b/.exec(t)
   if (m) return { season: +m[1], episode: +m[2] }
   m = /\bseason\s*(\d{1,2})\b/i.exec(t)
   return m ? { season: +m[1], episode: null } : null

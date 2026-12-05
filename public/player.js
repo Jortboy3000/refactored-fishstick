@@ -208,7 +208,19 @@
     var note = $('player-note'); if (note) { note.textContent = next.note; note.hidden = !next.note }
     var cp = $('cant-play'); if (cp) cp.hidden = true
     meta()
+    askNext()
   }
+  // The last file of a download: the series' next episode may be in another season or online
+  function askNext () {
+    if (info.next || !info.series) return
+    var me = info
+    fetch('/api/next/' + encodeURIComponent(me.id) + '/' + me.idx, { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null }).then(function (n) {
+      if (!n || info !== me) return
+      info.next = n
+      var nx = $('next-link'); if (nx) { nx.href = n.url; nx.hidden = false }
+    }).catch(function () {})
+  }
+  askNext()
   p.addEventListener('ended', function () { send(true); if (info.next) showUpNext() })
 
   // Next/previous links load in place too

@@ -275,7 +275,12 @@ function undoToast (text, undo) {
   clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show') }, 6000)
 }
 
-// "For you" rows on Home load after the page, so it opens straight away
+// "For you" and followed-series rows on Home load after the page, so it opens straight away
+document.querySelectorAll('[data-following]').forEach(function (box) {
+  fetch('/following/rows', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : '' })
+    .then(function (html) { box.innerHTML = html })
+    .catch(function () {})
+})
 document.querySelectorAll('[data-foryou]').forEach(function (box) {
   fetch('/foryou/rows', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : '' })
     .then(function (html) { box.innerHTML = html })

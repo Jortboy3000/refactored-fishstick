@@ -405,3 +405,46 @@ async function wikiPoster (tt) {
   const r = await getJson('https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=500&pilicense=any&titles=' + encodeURIComponent(title))
   return Object.values(r.query?.pages || {})[0]?.thumbnail?.source || ''
 }
+
+// ------------------------------------------------------------------ episode guides
+// Every episode of a TV show, with its name, from TVmaze (free, no key): names the episodes on
+// series pages and says how many each season really has. Kept for a few days (ended shows: a month).
+const gkey = k => 'g:' + k
+export function cachedGuide (key) {
+  const m = meta[gkey(key)]
+  if (!m) return undefined
+  const age = Date.now() - m.at
+  if (age > (m.guide ? (m.guide.ended ? 30 : 3) : 14) * 24 * 3600_000) return undefined
+  return m.guide || null
+}
+// -> { name, ended, seasons: { "1": { "1": "Pilot", … }, … } } or null when TVmaze doesn't know it
+export function episodeGuide (key, name) {
+  const known = cachedGuide(key)
+  if (known !== undefined) return Promise.resolve(known)
+  if (Date.now() < pausedUntil) return Promise.resolve(null)
+  const k = gkey(key)
+  if (busy.has(k)) return busy.get(k)
+  const p = slot(async () => {
+    try {
+      const res = await fetch(`https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(name)}&embed=episodes`, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(10_000) })
+      let guide = null
+      if (res.status === 429) { pausedUntil = Date.now() + 60_000; return null }
+      if (res.ok) {
+        const show = await res.json()
+        if (nameKey(show.name) === nameKey(name)) {
+          const seasons = {}
+          for (const e of show._embedded?.episodes || []) {
+            if (!(e.season > 0 && e.number > 0)) continue
+            ;(seasons[e.season] ||= {})[e.number] = String(e.name || '').slice(0, 200)
+          }
+          guide = { name: show.name, ended: show.status === 'Ended', seasons }
+        }
+      } else if (res.status !== 404) return null // not remembered: tried again next time
+      meta[k] = { guide, at: Date.now() }
+      saveMeta()
+      return guide
+    } catch { return null }
+  }).finally(() => busy.delete(k))
+  busy.set(k, p)
+  return p
+}

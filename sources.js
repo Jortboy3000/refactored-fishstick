@@ -468,10 +468,12 @@ export const SOURCES = [
   openlibrary,
   iaSource({ key: 'ia-books', name: 'Archive books', blurb: 'Millions of scanned books and texts from the Internet Archive', type: 'book', filter: 'mediatype:texts AND format:EPUB AND collection:(americana OR toronto OR gutenberg OR internetarchivebooks)' }),
   openverse,
-  iaGutenberg
+  iaGutenberg,
+  // All video on the Internet Archive: series pages and "Fill the gaps" look here for missing episodes
+  iaSource({ key: 'ia-video', name: 'Internet Archive', blurb: '', type: 'video', filter: 'mediatype:movies' })
 ]
 export const SOURCE = Object.fromEntries(SOURCES.map(s => [s.key, s]))
-export const VISIBLE = SOURCES.filter(s => s.key !== 'ia-gutenberg')
+export const VISIBLE = SOURCES.filter(s => s.key !== 'ia-gutenberg' && s.key !== 'ia-video')
 
 // ------------------------------------------------------------------ genres
 // IMDb's genre names. Each is searched on the Internet Archive by subject tags and collections, plus

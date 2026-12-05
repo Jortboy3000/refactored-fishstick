@@ -99,7 +99,8 @@ function storeOf (id) {
   if (!st) {
     // progress: item id -> { idx, at, files: { [idx]: { pos, dur, cfi, pct } } }
     // watchlist: [{ id, at, title, poster, type, src, year }]
-    st = { id, progress: readJson(profileFile(id, 'progress'), {}), watchlist: readJson(profileFile(id, 'watchlist'), []), dirty: false }
+    // follows: [{ key, name, at, known: ["1x5", …] }] series this person follows, and the episodes they've been shown
+    st = { id, progress: readJson(profileFile(id, 'progress'), {}), watchlist: readJson(profileFile(id, 'watchlist'), []), follows: readJson(profileFile(id, 'follows'), []), dirty: false }
     stores.set(id, st)
   }
   return st
@@ -127,13 +128,20 @@ const KIDS_MARKS = path.join(DATA, 'kids-marks.json') // item id -> true (OK for
 const kidsMarks = readJson(KIDS_MARKS, {})
 const saveKidsMarks = () => fs.writeFileSync(KIDS_MARKS, JSON.stringify(kidsMarks))
 let kidsSeenTimer
+// Each child has an age (set on their person): what's rated for that age or younger. From 12, it's not
+// only family films and cartoons any more; Horror waits until 16 and War until 12.
+const KID_AGES = [4, 6, 8, 10, 12, 14, 16]
+const kidsAge = () => meProfile()?.age || KIDS_AGE
 function forKids (i, x) {
   if (kidsMarks[i.id] != null) return kidsMarks[i.id]
-  if (isAdult(i, x) || KID_WORDS.test(i.title || '')) return false
+  const age = kidsAge()
+  if (isAdult(i, x) || (age < 12 && KID_WORDS.test(i.title || ''))) return false
   const r = ratingFor(i)
   if (r) {
     const kidsy = r.genres.includes('Family') || r.genres.includes('Animation')
-    if (r.age != null) return kidsy && r.age <= KIDS_AGE && !r.genres.some(g => g === 'Horror' || g === 'War') && !r.adult
+    const banned = g => g === 'Adult' || (g === 'Horror' && age < 16) || (g === 'War' && age < 12)
+    if (r.age != null) return (kidsy || age >= 12) && r.age <= age && !r.genres.some(banned) && !r.adult
+    if (age >= 12) return !r.adult && !r.genres.some(g => banned(g) || (g === 'Thriller' && age < 14))
     return !r.genres.some(g => NOT_FOR_KIDS.has(g)) && (r.genres.includes('Family') || (r.genres.includes('Animation') && KID_FILMS.has(r.type)))
   }
   if (kidsSeen.has(i.id)) return true
@@ -157,7 +165,9 @@ const onList = id => me().watchlist.some(w => w.id === id)
 // Where each show's intro starts and ends, learned when you skip it once
 const INTROS = path.join(DATA, 'intros.json')
 const intros = readJson(INTROS, {})
-const introKey = item => showKey(item.title) || `item:${item.id}`
+// One intro per series (all seasons, your copies and online ones); older ones were kept per download
+const introKey = item => { const k = memberOf(item)?.key || seriesOf(item.title)?.key; return k ? 'series:' + k : showKey(item.title) || `item:${item.id}` }
+const introFor = item => intros[introKey(item)] || intros[showKey(item.title)] || intros[`item:${item.id}`]
 let progressTimer
 const saveProgress = (st = me()) => {
   st.dirty = true
@@ -716,11 +726,11 @@ function card (i, { pct, sub, square, href, drop, nope } = {}) {
   const art = cover
     ? `<img src="${esc(cover)}" alt="" loading="lazy">`
     : `<div class="ph" style="--h:${hue(i.title)}"><span>${esc(i.title)}</span></div>`
-  const saved = onList(i.id)
-  const wl = i.live || i.series || String(href || '').startsWith('/series/') ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
+  const saved = onList(i.series ? 'series:' + i.series.key : i.id)
+  const wl = i.live || (!i.series && String(href || '').startsWith('/series/')) ? '' : `<button type="button" class="wl-btn${saved ? ' on' : ''}" data-wl="${esc(i.series ? 'series:' + i.series.key : i.id)}" data-snap="${esc(JSON.stringify({ title: i.title, poster: i.poster || '', type: i.type, src: i.src || '', year: i.year || '' }))}" aria-pressed="${saved}" aria-label="${saved ? 'Remove from My List' : 'Save to My List'}: ${esc(i.title)}" title="${saved ? 'On My List' : 'Save to My List'}">${saved ? ICON.bookmarked : ICON.bookmark}</button>`
   const dropBtn = drop ? `<button type="button" class="drop-btn" data-drop="${esc(i.id)}" aria-label="Remove ${esc(i.title)} from Continue" title="Remove from Continue">×</button>`
     : nope ? `<button type="button" class="drop-btn" data-nope="${esc(i.id)}" aria-label="Not for me: ${esc(i.title)}" title="Not for me">×</button>` : ''
-  return `<div class="card-box">${wl}${dropBtn}<a class="card${square ? ' square' : ''}" href="${href || `/item/${i.id}`}">
+  return `<div class="card-box">${wl}${dropBtn}<a class="card${square ? ' square' : ''}" href="${href || (i.series ? seriesHref(i.series.name, i.series.key) : `/item/${i.id}`)}">
     <div class="art">${art}<span class="play-hover">${ICON.play}</span>${active.has(i.id) ? '<span class="live">LIVE</span>' : ''}${(r => r ? `<span class="rating" title="IMDb ${r.rating} · ${fmtVotes(r.votes)} votes">★ ${r.rating.toFixed(1)}</span>` : '')(ratingFor(i))}
     ${pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ''}</div>
     <div class="card-title">${esc(i.title)}</div>${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}</a></div>`
@@ -956,7 +966,7 @@ app.use((req, res, next) => {
 })
 // What a child can do on their own
 const KIDS_GET_BLOCK = /^\/(add|status|tidy|phone|profiles|kids\/more)\b/
-const KIDS_POST_OK = /^\/(api\/(progress|continue|watchlist|foryou\/nope|cast\/|intro)|item\/[^/]+\/continue$|grownup$|logout$)/
+const KIDS_POST_OK = /^\/(api\/(progress|continue|watchlist|foryou\/nope|cast\/|intro|party\/)|item\/[^/]+\/continue$|series\/[^/]+\/follow$|grownup$|logout$)/
 app.use((req, res, next) => {
   if (!kidsMode() || grownUp(req) || req.cast || internal(req)) return next()
   if (req.method === 'GET' && !KIDS_GET_BLOCK.test(req.path)) return next()
@@ -997,7 +1007,7 @@ app.get('/profiles', (req, res) => {
   const tiles = profiles.map(p => edit
     ? `<a class="who" href="/profiles/${p.id}/edit">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span><span class="muted small">Edit</span></a>`
     : `<form method="post" action="/profiles/pick">${csrfField}<input type="hidden" name="id" value="${p.id}"><input type="hidden" name="next" value="${esc(next)}">
-       <button class="who${cur?.id === p.id ? ' on' : ''}">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span>${p.kids ? '<span class="kids-tag">Kids</span>' : ''}</button></form>`).join('')
+       <button class="who${cur?.id === p.id ? ' on' : ''}">${avatar(p, true)}<span class="who-name">${esc(p.name)}</span>${p.kids ? `<span class="kids-tag">Kids · ${(p.age || 8) >= 16 ? '16+' : 'up to ' + (p.age || 8)}</span>` : ''}</button></form>`).join('')
   const add = profiles.length < MAX_PROFILES ? `<a class="who add" href="/profiles/new?next=${encodeURIComponent(next)}"><span class="avatar big add" aria-hidden="true">${ICON.plus}</span><span class="who-name">Add person</span></a>` : ''
   res.send(page('Who’s watching?', `<div class="profiles-page">
     <h1>${edit ? 'Edit people' : 'Who’s watching?'}</h1>
@@ -1018,7 +1028,8 @@ const LIMITS = [0, 30, 45, 60, 90, 120, 180]
 const profileFlags = body => {
   const kids = body.kids === '1'
   const limit = LIMITS.includes(Number(body.limit)) ? Number(body.limit) : 0
-  return { ...(kids ? { kids: true } : {}), ...(body.adult === '1' && !kids ? { adult: true } : {}), ...(limit ? { limit } : {}) }
+  const age = KID_AGES.includes(Number(body.age)) ? Number(body.age) : KIDS_AGE
+  return { ...(kids ? { kids: true, age } : {}), ...(body.adult === '1' && !kids ? { adult: true } : {}), ...(limit ? { limit } : {}) }
 }
 const profileForm = ({ title, action, p = { name: '', color: profiles.length % COLORS.length }, error, next, del }) => page(title, `<div class="profiles-page narrow">
   <h1>${title}</h1>${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -1026,7 +1037,9 @@ const profileForm = ({ title, action, p = { name: '', color: profiles.length % C
     <label>Name<input name="name" value="${esc(p.name)}" maxlength="24" autocomplete="off" autofocus required></label>
     ${colorField(p.color)}
     <label class="check kids-check"><input type="checkbox" name="kids" value="1"${p.kids ? ' checked' : ''}> Kids <span class="muted small">Only films and cartoons for children, a simpler Stream, and a grown-up’s sum to add or remove things or switch person.</span></label>
-    <label class="sel kids-limit"><span>Daily limit</span><select name="limit">${LIMITS.map(m => `<option value="${m}"${(p.limit || 0) === m ? ' selected' : ''}>${m ? fmtDur(m * 60) + ' a day' : 'No limit'}</option>`).join('')}</select>
+    <label class="sel kids-limit"><span>Age</span><select name="age">${KID_AGES.map(a => `<option value="${a}"${(p.age || KIDS_AGE) === a ? ' selected' : ''}>${a === 16 ? '16 and over' : `Up to ${a}`}</option>`).join('')}</select>
+      <span class="muted small">For Kids: only what’s rated for this age or younger. From 12, more than family films and cartoons.</span></label>
+        <label class="sel kids-limit"><span>Daily limit</span><select name="limit">${LIMITS.map(m => `<option value="${m}"${(p.limit || 0) === m ? ' selected' : ''}>${m ? fmtDur(m * 60) + ' a day' : 'No limit'}</option>`).join('')}</select>
       <span class="muted small">When it’s used up, playing stops until tomorrow (a grown-up can allow more).</span></label>
     <label class="check adult-check"><input type="checkbox" name="adult" value="1"${p.adult ? ' checked' : ''}> Show adult titles <span class="muted small">Off by default. When it’s off, adult films and the Adult genre are hidden for this person. Never for Kids.</span></label>
     <div class="btns"><button class="primary">Save</button><a class="btn ghost" href="/profiles${next && next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Cancel</a></div>
@@ -1062,7 +1075,7 @@ app.post('/profiles/:id/edit', checkCsrf, (req, res) => {
   const color = Math.abs(parseInt(req.body.color, 10) || 0) % COLORS.length
   const { name, error } = cleanName(req.body.name, p.id)
   if (error) return res.status(400).send(profileForm({ title: 'Edit person', action: `/profiles/${p.id}/edit`, p: { name: String(req.body.name || ''), color, ...profileFlags(req.body) }, error, next: '/profiles?edit=1' }))
-  for (const k of ['kids', 'adult', 'limit']) delete p[k]
+  for (const k of ['kids', 'adult', 'limit', 'age']) delete p[k]
   Object.assign(p, { name, color }, profileFlags(req.body))
   recCache.delete(p.id)
   saveProfiles()
@@ -1139,9 +1152,10 @@ function continueItems () {
     if (filePct(nf) >= 0.95) continue
     out.push({ item: next.item, p, f: nf || {}, idx: next.idx, ep: next.ep, name: next.name, next: true })
   }
-  // One entry per item, most recent first
+  // One entry per item, and one per series (the episode you watched last), most recent first
   const seen = new Set()
-  return out.sort((a, b) => b.p.at - a.p.at).filter(c => !seen.has(c.item.id) && seen.add(c.item.id))
+  const once = k => !seen.has(k) && seen.add(k)
+  return out.sort((a, b) => b.p.at - a.p.at).filter(c => { const sk = memberOf(c.item)?.key || seriesOf(c.item.title)?.key; return once(c.item.id) && (!sk || once('s:' + sk)) })
 }
 const contLabel = c => c.ep ? epLabel(c.ep) : c.next ? 'Next episode' : ''
 
@@ -1214,6 +1228,7 @@ app.get('/', (req, res) => {
   res.send(page('Home', hero + `<div class="rows">
     ${cont.length === 1 && heroCont ? '' : row('Continue', cont.map(c => c.item), null, i => { const c = cont.find(x => x.item === i); return { pct: c.next ? undefined : filePct(c.f), sub: contSub(c), href: `/item/${i.id}/view/${c.idx}`, drop: true } })}
     ${row('My List', listItems().filter(i => !watched(i)).slice(0, 20), '/list')}
+    ${me().follows.length ? '<div data-following aria-live="polite"></div>' : ''}
     <div data-foryou aria-live="polite"><section class="shelf foryou-wait"><div class="shelf-head"><h2>For you</h2><span class="muted small">finding picks…</span></div><div class="rail">${'<div class="card-box"><div class="art skeleton"></div></div>'.repeat(6)}</div></section></div>
     ${collections.all().filter(c => c.home).map(c => row(c.name, collItems(c).map(x => x.i).slice(0, 30), collLink(c), i => ({ sub: watched(i) ? 'Watched' : '', pct: progressPct(i) }))).join('')}
     ${row('Recently added', foldSeries(recent).slice(0, 20), null, seriesCardOpts)}
@@ -1573,7 +1588,7 @@ app.post('/api/watchlist', express.json({ limit: '4kb' }), inProfile, (req, res)
   if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
   const id = String(req.body?.id || '')
   const known = find(id)
-  if (!known && !/^r\.[a-z-]+\.[A-Za-z0-9_-]+$/.test(id)) return res.sendStatus(400)
+  if (!known && !/^r\.[a-z-]+\.[A-Za-z0-9_-]+$/.test(id) && !/^series:[a-z0-9 ]{1,120}$/.test(id)) return res.sendStatus(400)
   const want = typeof req.body.saved === 'boolean' ? req.body.saved : !onList(id)
   const st = me()
   st.watchlist = st.watchlist.filter(w => w.id !== id)
@@ -1590,7 +1605,11 @@ app.post('/api/watchlist', express.json({ limit: '4kb' }), inProfile, (req, res)
 })
 
 // The list itself. Entries for library items use the live item, so titles and covers stay current.
-const listItems = () => me().watchlist.map(w => { const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at } }).filter(i => allowed(i))
+// A whole series is kept as "series:<key>" and opens the series page.
+const listItems = () => me().watchlist.map(w => {
+  if (w.id.startsWith('series:')) return { ...w, type: 'video', savedAt: w.at, series: { key: w.id.slice(7), name: w.title } }
+  const i = find(w.id); return i ? { ...i, savedAt: w.at } : { ...w, origin: 'remote', savedAt: w.at }
+}).filter(i => allowed(i))
 
 // ------------------------------------------------------------------ search
 // Every item as a searchable doc (see search.js), rebuilt only when the item or its info changes
@@ -2134,7 +2153,7 @@ function playInfo (item, files, idx) {
     next = { id: item.id, idx: r.idx, title: niceName(r.f.name), label: '', url: `/item/${item.id}/view/${r.idx}`, art: '' }
   }
   const ep = k === 'video' && (same.length > 1 || showKey(item.title)) ? (same.length > 1 ? epOf(f.path) : parseEp(f.path)) || parseEp(item.title.replace(/ /g, '.')) : null
-  const intro = k === 'video' && ep ? intros[introKey(item)] : null
+  const intro = k === 'video' && (ep || memberOf(item)) ? introFor(item) : null
   return {
     id: item.id,
     idx,
@@ -2152,6 +2171,7 @@ function playInfo (item, files, idx) {
     prev: prev ? `/item/${item.id}/view/${prev.idx}` : '',
     next,
     intro: intro ? { start: intro.start, end: intro.end } : null,
+    series: k === 'video' && !next && !!(memberOf(item) || seriesOf(item.title)), // the player asks /api/next for the next episode
     hls: k === 'video' && !item.live && !CLOUD ? `/hls/${item.id}/${idx}/index.m3u8` : '',
     note: [item.origin === 'torrent' && f.progress < 1 ? 'Starts after the first few pieces arrive. Skipping ahead fetches that part first.' : '',
       ''].filter(Boolean).join(' ')
@@ -2277,14 +2297,35 @@ app.get('/hls/:id/:idx/:k.ts', async (req, res) => {
 })
 
 app.get('/api/play/:id/:idx', async (req, res) => {
-  const item = find(req.params.id)
-  if (!item) return res.sendStatus(404)
+  let item
+  try { item = await getItem(req.params.id) } catch { return res.sendStatus(502) }
+  if (!item || !allowed(item)) return res.sendStatus(404)
   let files
   try { files = await getFiles(item) } catch { return res.sendStatus(504) }
-  const idx = Number(req.params.idx)
+  // "first": an online episode whose files weren't known yet: its first video
+  const idx = req.params.idx === 'first' ? indexed(files).filter(r => r.k === 'video').sort(byPath)[0]?.idx ?? -1 : Number(req.params.idx)
   if (!files[idx] || !['video', 'audio'].includes(kind(files[idx].name))) return res.sendStatus(404)
   markOpened(item, idx)
   res.json({ ...playInfo(item, files, idx), ...await playMedia(item, files, idx, req) })
+})
+
+// The episode after this one in its series, wherever it is: the next season, your copy or a free one
+// online. Asked for by the player when the download itself has nothing after this file.
+async function seriesNext (item, idx) {
+  const s = memberOf(item) || seriesOf(item.title)
+  if (!s) return null
+  const d = await withTimeout(seriesData(s.key, s.name, { guideWait: 1500 }), 15000, null)
+  if (!d) return null
+  const at = d.ordered.findIndex(e => e.id === item.id && (e.idx == null || e.idx === idx))
+  const e = at >= 0 ? d.ordered[at + 1] : null
+  if (!e) return null
+  const target = find(e.id)
+  return { id: e.id, idx: e.idx ?? 'first', title: e.title, label: e.episode != null ? `${e.season ? `S${e.season} ` : ''}E${e.episode}` : '', url: e.idx != null ? `/item/${e.id}/view/${e.idx}` : `/item/${e.id}/start`, art: (target && coverUrl(target)) || '' }
+}
+app.get('/api/next/:id/:idx', async (req, res) => {
+  const item = find(req.params.id)
+  if (!item) return res.json(null)
+  res.json(await seriesNext(item, Number(req.params.idx)).catch(() => null))
 })
 
 // "Skip intro" learns from you: skipping forward early in an episode saves that stretch for the show
@@ -2718,19 +2759,34 @@ async function packFiles (r) {
   try { const it = await Promise.race([getItem(remoteId(r.src, r.rid)), new Promise((resolve, reject) => setTimeout(() => reject(new Error('slow')), 12000))]); return it?.files || [] } catch { return [] }
 }
 
-app.get('/series/:key', async (req, res) => {
-  const k = String(req.params.key || '').slice(0, 200)
+// Episodes "Fill the gaps" found for a series: series key -> [{ season, episode, src, rid, title }]
+const FOUND_FILE = path.join(DATA, 'series-found.json')
+const seriesFound = readJson(FOUND_FILE, {})
+const saveFound = () => fs.writeFile(FOUND_FILE, JSON.stringify(seriesFound), () => {})
+const SERIES_SOURCES = () => [...VISIBLE.filter(s => s.type === 'video' && /^ia-/.test(s.key)), SOURCE['ia-video']]
+const withTimeout = (p, ms, fallback) => Promise.race([p, new Promise(resolve => setTimeout(() => resolve(fallback), ms))])
+// How far into an episode you are (an online upload with one video: wherever you were in it)
+const epPct = e => { const p = P()[e.id]; return p ? filePct(p.files?.[e.idx ?? p.idx]) : 0 }
+
+// Everything known about one series: your copies first, then free online uploads and season packs,
+// arranged as season -> episode, with names and episode counts from TVmaze when it knows the show.
+// Entries: { season, episode, title, id, idx (null: the upload's only video), href, local, sub }
+const seriesMemo = new Map() // profile:key -> { at, data }, so Home and the player don't search again straight away
+async function seriesData (k, name, { fresh = false, guideWait = 4000 } = {}) {
+  const mk = meProfile().id + ':' + k
+  const memo = seriesMemo.get(mk)
+  if (!fresh && memo && Date.now() - memo.at < 5 * 60_000) return memo.data
   const lib = shown().filter(i => memberOf(i)?.key === k)
-  const name = String(req.query.name || '').slice(0, 200) || (lib[0] && memberOf(lib[0]).name) || k
-  if (seriesKey(name) !== k && !lib.length) return res.redirect(seriesHref(name))
+  const guideP = art.episodeGuide(k, name).catch(() => null)
 
-  // Online: every free video source that has TV, searched for the name
-  const srcs = VISIBLE.filter(s => s.type === 'video' && /^ia-/.test(s.key))
-  const found = (await Promise.all(srcs.map(s => searchSource(s, name)))).flatMap(r => r.results || [])
+  // Online: every free video source that has TV, searched for the name, plus what Fill the gaps found
+  const results = (await Promise.all(SERIES_SOURCES().map(s => searchSource(s, name)))).flatMap(r => r.results || [])
   const seenRid = new Set()
-  const online = found.filter(r => r.type === 'video' && !seenRid.has(r.rid) && seenRid.add(r.rid) && inShow(r.title, k) && allowed(asItem(r), r))
+  // (all of the Archive: only titles clearly named as this show's episodes, not "Bonanza Campout 2017")
+  const fits = r => r.src === 'ia-video' ? seriesOf(r.title)?.key === k : inShow(r.title, k)
+  const online = results.filter(r => r.type === 'video' && !seenRid.has(r.rid) && fits(r) && seenRid.add(r.rid) && allowed(asItem(r), r))
+  const extra = (seriesFound[k] || []).filter(f => !seenRid.has(f.rid) && SOURCE[f.src] && allowed(asItem({ ...f, type: 'video' }), f))
 
-  // season -> episode no. -> entry; entries without a number go in `loose`
   const seasons = new Map()
   const loose = []
   const seen = new Set()
@@ -2745,14 +2801,17 @@ app.get('/series/:key', async (req, res) => {
   for (const item of lib) {
     const s = memberOf(item)
     const paths = knownPaths(item)
-    const prog = P()[item.id]
     if (!paths) { waiting.push({ item, s }); continue }
     const vids = paths.map((p, idx) => ({ p, idx })).filter(x => kind(x.p) === 'video')
     for (const { p, idx } of vids) {
       const ep = vids.length > 1 ? epOf(p) : parseEp(p) || (s.episode != null ? { season: s.season ?? null, episode: s.episode } : null)
       const season = ep?.season ?? s.season ?? (s.seasons?.length === 1 ? s.seasons[0] : null)
-      add(season, ep?.episode ?? null, { title: vids.length > 1 || !ep ? epTitle(p, ep) : item.title, href: `/item/${item.id}/view/${idx}`, pct: filePct(prog?.files?.[idx]), local: true })
+      add(season, ep?.episode ?? null, { title: vids.length > 1 || !ep ? epTitle(p, ep) : item.title, id: item.id, idx, href: `/item/${item.id}/view/${idx}`, local: true })
     }
+  }
+  for (const f of extra) {
+    const id = remoteId(f.src, f.rid)
+    add(f.season, f.episode, { title: withoutShow(f.title, k), id, idx: null, href: `/item/${id}/start`, sub: SOURCE[f.src]?.name })
   }
   // Online: single episodes first, then the files inside season packs
   const packs = []
@@ -2761,76 +2820,219 @@ app.get('/series/:key', async (req, res) => {
     const s = s0?.key === k ? { ...s0, ...(s0.episode == null && s0.season == null ? looseEp(r.title) || {} : {}) } : looseEp(r.title) || {}
     const id = remoteId(r.src, r.rid)
     if (s.episode == null && (s.season != null || s.seasons || s.complete || /\b(episodes|collection|complete)\b/i.test(r.title))) { packs.push({ r, s }); continue }
-    const nm = withoutShow(r.title, k)
-    add(s.season ?? null, s.episode ?? null, { title: nm, href: `/item/${id}`, pct: progressPct({ id }) ?? 0, sub: SOURCE[r.src]?.name })
+    add(s.season ?? null, s.episode ?? null, { title: withoutShow(r.title, k), id, idx: null, href: `/item/${id}/start`, sub: SOURCE[r.src]?.name })
   }
   const packList = await Promise.all(packs.slice(0, 10).map(async x => ({ ...x, files: await packFiles(x.r) })))
   for (const { r, s, files } of packList) {
     const id = remoteId(r.src, r.rid)
     const vids = files.map((f, idx) => ({ p: f.name, idx })).filter(x => kind(x.p) === 'video')
-    if (!vids.length) { add(s.season ?? null, null, { title: withoutShow(r.title, k), href: `/item/${id}`, pct: 0, sub: SOURCE[r.src]?.name }); continue }
+    if (!vids.length) { add(s.season ?? null, null, { title: withoutShow(r.title, k), id, idx: null, href: `/item/${id}/start`, sub: SOURCE[r.src]?.name }); continue }
     for (const { p, idx } of vids) {
       const ep = epOf(p)
-      add(ep?.season ?? s.season ?? null, ep?.episode ?? null, { title: epTitle(p, ep), href: `/item/${id}/view/${idx}`, pct: 0, sub: SOURCE[r.src]?.name })
+      add(ep?.season ?? s.season ?? null, ep?.episode ?? null, { title: epTitle(p, ep), id, idx, href: `/item/${id}/view/${idx}`, sub: SOURCE[r.src]?.name })
     }
   }
 
   // An unnumbered upload of an episode that's already listed by number isn't another episode
   const numbered = new Set([...seasons.values()].flatMap(m => [...m.values()].map(e => e.title.toLowerCase())))
   for (let i = loose.length - 1; i >= 0; i--) if (numbered.has(loose[i].title.toLowerCase())) loose.splice(i, 1)
-  const total = [...seasons.values()].reduce((n, m) => n + m.size, 0) + loose.length
+  // With seasons, numbered episodes without one go under Extras too (one tab, not two)
+  if ([...seasons.keys()].some(n => n > 0) && seasons.has(0)) { loose.unshift(...[...seasons.get(0).values()].sort((a, b) => a.episode - b.episode)); seasons.delete(0) }
+
+  // TVmaze: the episodes' real names, and how many each season has (so missing ones at the end show)
+  const guide = await withTimeout(guideP, guideWait, null)
+  const counts = {}
+  if (guide && (seasons.size || loose.length)) {
+    const only = Object.keys(guide.seasons).length === 1 ? Number(Object.keys(guide.seasons)[0]) : null
+    if (only && seasons.has(0) && !seasons.has(only)) { const m = seasons.get(0); seasons.delete(0); for (const e of m.values()) e.season = only; seasons.set(only, m) }
+    for (const [sn, eps] of Object.entries(guide.seasons)) {
+      const n = Number(sn)
+      counts[n] = Math.max(...Object.keys(eps).map(Number))
+      if (!seasons.has(n)) seasons.set(n, new Map())
+      for (const e of seasons.get(n).values()) if (eps[e.episode]) { e.file = e.title; e.title = eps[e.episode] }
+    }
+  }
+  const nums = [...seasons.keys()].filter(n => n > 0).sort((a, b) => a - b)
+  const ordered = [...nums, ...(seasons.has(0) ? [0] : [])].flatMap(g => [...seasons.get(g).values()].sort((a, b) => a.episode - b.episode))
+  const total = ordered.length + loose.length
+  const data = { k, name, lib, online, seasons, loose, waiting, guide, counts, nums, ordered, total }
+  seriesMemo.set(mk, { at: Date.now(), data })
+  if (seriesMemo.size > 200) seriesMemo.delete(seriesMemo.keys().next().value)
+  return data
+}
+// The episode name TVmaze gives, if it knows it
+const guideName = (d, season, episode) => d.guide?.seasons?.[season]?.[episode] || ''
+// The next episode to watch: the one you're in the middle of, else the first one after the last you watched
+function nextInSeries (d) {
+  const list = d.ordered
+  const mid = list.find(e => { const p = epPct(e); return p > 0 && p < 0.95 })
+  if (mid) return mid
+  let last = -1
+  list.forEach((e, n) => { if (epPct(e) >= 0.95) last = n })
+  return list.slice(last + 1).find(e => epPct(e) < 0.95) || null
+}
+
+app.get('/series/:key', async (req, res) => {
+  const k = String(req.params.key || '').slice(0, 200)
+  const lib0 = shown().filter(i => memberOf(i)?.key === k)
+  const name = String(req.query.name || '').slice(0, 200) || (lib0[0] && memberOf(lib0[0]).name) || followOf(k)?.name || k
+  if (seriesKey(name) !== k && !lib0.length) return res.redirect(seriesHref(name))
+  const d = await seriesData(k, name, { fresh: true })
+  const { lib, online, seasons, loose, waiting, nums, total } = d
   if (!total && !waiting.length) {
     return res.status(404).send(page(name, `<div class="empty-hero small"><h1>${esc(name)}</h1><p class="muted">No episodes found in your library or online.</p><a class="btn" href="/discover?q=${encodeURIComponent(name)}">Search for it</a></div>`, { nav: 'discover' }))
   }
-  // Episodes without a season go with season 1 when that's the only season; otherwise under "More"
-  const nums = [...seasons.keys()].filter(n => n > 0).sort((a, b) => a - b)
-  // With seasons, numbered episodes without one go under Extras too (one tab, not two)
-  if (nums.length && seasons.has(0)) { loose.unshift(...[...seasons.get(0).values()].sort((a, b) => a.episode - b.episode)); seasons.delete(0) }
+  markFollowSeen(k, d)
   const groups = [...nums, ...(seasons.has(0) ? [0] : []), ...(loose.length ? ['x'] : [])]
-  const firstOpen = groups.find(g => g !== 'x' && [...seasons.get(g).values()].some(e => e.pct < 0.95)) ?? groups[0]
+  const firstOpen = groups.find(g => g !== 'x' && [...seasons.get(g).values()].some(e => epPct(e) < 0.95)) ?? groups[0]
   const cur = groups.find(g => String(g) === String(req.query.season)) ?? firstOpen
   const label = g => g === 'x' ? 'Extras' : g === 0 ? 'Episodes' : `Season ${g}`
 
   // Where an episode is from, only when a season mixes your copies and online ones
   let mixed = false
-  const row = e => `<li${e.pct > 0 && e.pct < 0.95 ? ' class="current"' : ''}><a href="${esc(e.href)}"><span class="num">${e.pct >= 0.95 ? '✓' : e.episode ?? '·'}</span>
-    <span class="ep"><span class="ep-title">${esc(e.title)}</span>${mixed ? `<span class="muted small">${e.local ? 'In your library' : esc(e.sub || 'Online')}</span>` : ''}${e.pct > 0 && e.pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(e.pct * 100)}%"></i></span>` : ''}</span></a></li>`
+  const row = e => {
+    const pct = epPct(e)
+    return `<li${pct > 0 && pct < 0.95 ? ' class="current"' : ''}><a href="${esc(e.href)}"><span class="num">${pct >= 0.95 ? '✓' : e.episode ?? '·'}</span>
+    <span class="ep"><span class="ep-title">${esc(e.title)}</span>${mixed ? `<span class="muted small">${e.local ? 'In your library' : esc(e.sub || 'Online')}</span>` : ''}${pct > 0 && pct < 0.95 ? `<span class="bar thin"><i style="width:${Math.round(pct * 100)}%"></i></span>` : ''}</span></a></li>`
+  }
   let listHtml = ''
   let note = ''
+  let missingCount = 0
   const showing = cur === 'x' ? loose : [...(seasons.get(cur)?.values() || [])]
   mixed = new Set(showing.map(e => e.local ? 'lib' : e.sub || '')).size > 1
   if (cur === 'x') listHtml = loose.map(row).join('')
   else {
     const m = seasons.get(cur)
     const eps = [...m.values()].sort((a, b) => a.episode - b.episode)
-    const max = eps.length ? eps[eps.length - 1].episode : 0
+    const max = Math.max(eps.length ? eps[eps.length - 1].episode : 0, d.counts[cur] || 0)
     const missing = []
     for (let n = 1; n <= max; n++) if (!m.has(n)) missing.push(n)
+    missingCount = missing.length
     const items = []
     for (let n = 1, i = 0; i < eps.length || n <= max; n++) {
-      if (m.has(n)) { items.push(row(m.get(n))); i++ } else if (n <= max) items.push(`<li class="missing"><span class="num">${n}</span><span class="ep"><span class="ep-title">Episode ${n}</span><span class="muted small">Not found yet</span></span><a class="find" href="/discover?q=${encodeURIComponent(`${name} ${cur ? `S${String(cur).padStart(2, '0')}E${String(n).padStart(2, '0')}` : n}`)}">Search</a></li>`)
-      else { items.push(...eps.slice(i).map(row)); break }
+      if (m.has(n)) { items.push(row(m.get(n))); i++ } else if (n <= max) {
+        const gn = guideName(d, cur, n)
+        items.push(`<li class="missing" data-season="${cur}" data-ep="${n}"><span class="num">${n}</span><span class="ep"><span class="ep-title">${esc(gn || `Episode ${n}`)}</span><span class="muted small find-state">Not found yet</span></span><a class="find" href="/discover?q=${encodeURIComponent(`${name} ${gn || (cur ? `S${String(cur).padStart(2, '0')}E${String(n).padStart(2, '0')}` : n)}`)}">Search</a></li>`)
+      } else { items.push(...eps.slice(i).map(row)); break }
     }
     listHtml = items.join('')
     note = max ? `<p class="muted small series-note">${eps.length} of ${max} episodes found${missing.length ? ` · missing ${missing.length > 8 ? missing.slice(0, 8).join(', ') + '…' : missing.join(', ')}` : ' · complete'}</p>` : ''
   }
+  const fill = missingCount ? `<button type="button" class="btn small fill-gaps" data-key="${esc(k)}" data-name="${esc(name)}" title="Search every free source for the missing episodes">${ICON.search} Fill the gaps</button>` : ''
   const tabs = groups.length > 1 ? `<nav class="season-tabs" aria-label="Seasons">${groups.map(g => `<a href="${esc(seriesHref(name, k))}&season=${g}#eps"${g === cur ? ' class="on" aria-current="true"' : ''}>${label(g)} <span class="count">${g === 'x' ? loose.length : seasons.get(g).size}</span></a>`).join('')}</nav>` : ''
   const wait = waiting.length ? `<p class="muted small">Still finding the episodes in ${waiting.map(w => `<a class="link" href="/item/${w.item.id}">${esc(w.item.title)}</a>`).join(', ')}. Open it once and they’ll show here.</p>` : ''
 
-  // Next to play: the first unfinished episode, in order
-  const ordered = [...nums, ...(seasons.has(0) ? [0] : [])].flatMap(g => [...seasons.get(g).values()].sort((a, b) => a.episode - b.episode))
-  const next = ordered.find(e => e.pct > 0 && e.pct < 0.95) || ordered.find(e => e.pct < 0.95) || ordered[0] || loose[0]
+  const next = nextInSeries(d) || d.ordered[0] || loose[0]
   const lead = lib.find(coverUrl) || lib[0]
   const onlineLead = online.find(r => r.poster)
-  const heroBase = lead && (coverUrl(lead) || !onlineLead) ? { ...lead, title: name } : { ...asItem({ ...(onlineLead || online[0]), rid: 'series:' + k }), title: name }
+  const heroBase = lead && (coverUrl(lead) || !onlineLead) ? { ...lead, title: name } : online.length ? { ...asItem({ ...(onlineLead || online[0]), rid: 'series:' + k }), title: name } : { id: 'series:' + k, title: name, type: 'video', poster: '' }
   const leadPic = coverUrl(heroBase)
   const hero = { ...heroBase, poster: leadPic.startsWith('/poster/') ? '' : leadPic, coverFile: undefined, series: { key: k, name } }
-  const srcNames = [...new Set(online.map(r => SOURCE[r.src]?.name).filter(Boolean))]
+  const srcNames = [...new Set([...online.map(r => SOURCE[r.src]?.name), ...(seriesFound[k] || []).map(f => SOURCE[f.src]?.name)].filter(Boolean))]
   const facts = [nums.length > 1 ? `<b>${nums.length} seasons</b>` : '', `${total} episode${total === 1 ? '' : 's'}`,
     lib.length ? 'in your library' : '', srcNames.length ? `${lib.length ? '+ ' : ''}free on ${esc(srcNames.join(', '))}` : ''].filter(Boolean)
+  const nextPct = next ? epPct(next) : 0
+  const following = !!followOf(k)
+  const listed = onList('series:' + k)
   res.send(page(name, itemHero(hero, [`<p class="series-facts">${facts.join(' · ')}</p>
-    <div class="btns" style="margin-top:18px">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${next.pct > 0 && next.pct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}</div>${wait}`, '']) +
-    `<div class="detail-list" id="eps"><h2>Episodes</h2>${tabs}${note}<ol class="eps">${listHtml}</ol></div>`, { nav: 'discover' }))
+    <div class="btns" style="margin-top:18px">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${nextPct > 0 && nextPct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}
+    <form method="post" action="/series/${encodeURIComponent(k)}/follow" class="inline">${csrfField}<input type="hidden" name="name" value="${esc(name)}"><input type="hidden" name="on" value="${following ? '0' : '1'}">
+      <button class="btn follow-btn${following ? ' on' : ''}" aria-pressed="${following}" title="${following ? 'Stop following' : 'Its next episode on Home, and new ones when they turn up'}">${following ? '✓ Following' : `${ICON.plus} Follow`}</button></form>
+    <button type="button" class="btn wl-big${listed ? ' on' : ''}" data-wl="series:${esc(k)}" data-snap="${esc(JSON.stringify({ title: name, type: 'video', poster: hero.poster || '' }))}" aria-pressed="${listed}">${listed ? ICON.bookmarked + ' On My List' : ICON.bookmark + ' My List'}</button></div>${wait}`, '']) +
+    `<div class="detail-list" id="eps"><div class="eps-head"><h2>Episodes</h2>${fill}</div>${tabs}${note}<ol class="eps">${listHtml}</ol></div>`, { nav: 'discover', scripts: ['/static/series.js'] }))
+})
+// "Fill the gaps": look for one missing episode on every free video source, by its number
+// ("Bonanza S01E05", "season 1 episode 5") and by its name when TVmaze knows it.
+// What's found is kept with the series, so it's there next time (for everyone).
+const normS = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+app.post('/api/series/:key/find', express.json({ limit: '2kb' }), inProfile, async (req, res) => {
+  if (req.get('x-csrf') !== csrf) return res.sendStatus(403)
+  const k = String(req.params.key || '').slice(0, 200)
+  const name = String(req.body?.name || '').slice(0, 200)
+  const season = Number(req.body?.season); const episode = Number(req.body?.episode)
+  if (seriesKey(name) !== k || !(season >= 0 && season < 100) || !(episode > 0 && episode < 1000)) return res.sendStatus(400)
+  const d = await withTimeout(seriesData(k, name, { guideWait: 3000 }), 25000, null)
+  const known = d?.seasons.get(season)?.get(episode)
+  if (known) return res.json({ found: { title: known.title, href: known.href, sub: known.local ? 'In your library' : known.sub || 'Online' } })
+  const gn = d ? guideName(d, season, episode) : ''
+  const pad = n => String(n).padStart(2, '0')
+  const queries = [season ? `${name} S${pad(season)}E${pad(episode)}` : `${name} episode ${episode}`, gn.length >= 4 ? `${name} ${gn}` : '', season ? `${name} season ${season} episode ${episode}` : ''].filter(Boolean)
+  const srcs = [...new Set([...SERIES_SOURCES(), ...VISIBLE.filter(s => s.type === 'video')])]
+  const gk = gn.length >= 4 ? normS(gn) : ''
+  const matches = r => {
+    if (r.type !== 'video' || !allowed(asItem(r), r)) return false
+    const t = normS(r.title)
+    const s0 = seriesOf(r.title)
+    const e = s0?.key === k ? (s0.episode != null ? s0 : looseEp(r.title)) : inShow(r.title, k) ? looseEp(r.title) : null
+    if (e?.episode != null) return e.episode === episode && (e.season ?? season) === season
+    // by name: the show and the episode's name both in the title ("Bonanza - The Paiute War")
+    return !!gk && t.includes(gk) && (inShow(r.title, k) || t.includes(normS(name)))
+  }
+  for (const q of queries) {
+    const results = (await Promise.all(srcs.map(s => withTimeout(searchSource(s, q), 15000, { results: [] })))).flatMap(r => r.results || [])
+    const hit = results.find(matches)
+    if (!hit) continue
+    const list = seriesFound[k] ||= []
+    if (!list.some(f => f.rid === hit.rid)) list.push({ season, episode, src: hit.src, rid: hit.rid, title: String(hit.title).slice(0, 300) })
+    saveFound()
+    for (const key of seriesMemo.keys()) if (key.endsWith(':' + k)) seriesMemo.delete(key)
+    const id = remoteId(hit.src, hit.rid)
+    return res.json({ found: { title: gn || withoutShow(hit.title, k), href: `/item/${id}/start`, sub: SOURCE[hit.src]?.name || 'Online' } })
+  }
+  res.json({ found: null })
+})
+// ------------------------------------------------------------------ following series
+// Follow a series: its next episode sits on Home, and episodes that turn up online later show as new
+const followOf = k => me().follows.find(f => f.key === k)
+const saveFollows = (st = me()) => writeProfileFile(st.id, 'follows', st.follows)
+const epSigs = d => [...d.ordered.map(e => `${e.season}x${e.episode}`), ...d.loose.map(e => 't:' + e.title.toLowerCase().slice(0, 80))]
+// Opening the series page counts as having seen what's there
+function markFollowSeen (k, d) {
+  const f = followOf(k)
+  if (!f) return
+  f.known = epSigs(d).slice(0, 3000)
+  f.seen = Date.now()
+  saveFollows()
+}
+app.post('/series/:key/follow', checkCsrf, inProfile, async (req, res) => {
+  const k = String(req.params.key || '').slice(0, 200)
+  const name = String(req.body.name || '').slice(0, 200)
+  if (!k || seriesKey(name) !== k) return res.redirect('/')
+  const st = me()
+  st.follows = st.follows.filter(f => f.key !== k)
+  if (req.body.on === '1') {
+    const d = seriesMemo.get(meProfile().id + ':' + k)?.data
+    st.follows.unshift({ key: k, name, at: Date.now(), known: d ? epSigs(d).slice(0, 3000) : null })
+    if (st.follows.length > 60) st.follows.length = 60
+  }
+  saveFollows(st)
+  res.redirect(seriesHref(name, k))
+})
+
+// The Home rows for followed series (loaded after the page: each series is searched online)
+app.get('/following/rows', inProfile, async (req, res) => {
+  const fl = me().follows.slice(0, 16)
+  if (!fl.length) return res.send('')
+  const rows = (await Promise.all(fl.map(async f => {
+    try {
+      const d = await withTimeout(seriesData(f.key, f.name, { guideWait: 1500 }), 20000, null)
+      if (!d) return null
+      const sigs = epSigs(d)
+      const fresh = f.known ? sigs.filter(x => !f.known.includes(x)).length : 0
+      return { f, d, next: nextInSeries(d), fresh }
+    } catch { return null }
+  }))).filter(Boolean)
+  const tile = (x, sub) => {
+    const lead = x.d.lib.find(coverUrl)
+    const item = { id: 'series:' + x.f.key, title: x.f.name, type: 'video', poster: lead ? coverUrl(lead) : (x.d.online.find(r => r.poster)?.poster || ''), series: { key: x.f.key, name: x.f.name } }
+    if (item.poster.startsWith('/poster/')) item.poster = ''
+    return { item, sub }
+  }
+  const epName = e => [e.episode != null ? `${e.season ? `S${e.season} ` : ''}E${e.episode}` : '', e.title].filter(Boolean).join(' · ')
+  const fresh = rows.filter(x => x.fresh > 0).map(x => ({ ...tile(x, `${x.fresh} new episode${x.fresh === 1 ? '' : 's'}`), href: seriesHref(x.f.name, x.f.key) }))
+  const next = rows.filter(x => x.next).map(x => { const p = epPct(x.next); return { ...tile(x, epName(x.next)), href: x.next.href, pct: p > 0 && p < 0.95 ? p : undefined } })
+  const shelf = (title, list) => list.length ? `<section class="shelf"><div class="shelf-head"><h2>${esc(title)}</h2></div><div class="rail">${list.map(c => card(c.item, { sub: c.sub, href: c.href, pct: c.pct })).join('')}</div></section>` : ''
+  res.send(shelf('New episodes for you', fresh) + shelf('Following: up next', next))
 })
 // Posters looked up when first shown (see artwork.js): sends the browser on to the picture,
 // or to the fallback (fb) when there's none, or a 404 so the page draws its coloured title card
