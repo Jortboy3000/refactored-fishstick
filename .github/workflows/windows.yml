@@ -47,11 +47,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'npm ci failed' }
           Pop-Location
 
-          # Node.js 22 (newest)
-          $v = (Invoke-RestMethod https://nodejs.org/dist/index.json | Where-Object { $_.version -like 'v22.*' } | Select-Object -First 1).version
-          Invoke-WebRequest "https://nodejs.org/dist/$v/node-$v-win-x64.zip" -OutFile node.zip
-          Expand-Archive node.zip -DestinationPath nodetmp
-          Copy-Item "nodetmp\node-$v-win-x64\node.exe", "nodetmp\node-$v-win-x64\LICENSE" build\node\
+          # Node.js 22: the one setup-node just installed (the newest 22.x)
+          $nodeExe = (Get-Command node).Source
+          $v = node --version
+          Copy-Item $nodeExe build\node\
+          $lic = Join-Path (Split-Path $nodeExe) 'LICENSE'
+          if (Test-Path $lic) { Copy-Item $lic build\node\ }
 
           # ffmpeg (for MKV/x265 videos and subtitles)
           Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ff.zip
