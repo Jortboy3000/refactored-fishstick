@@ -584,8 +584,24 @@ const cap = s => s[0].toUpperCase() + s.slice(1)
 // Archive's title-card frames), then whatever the source gave us.
 const coverUrl = i => {
   if (i.coverFile) return `/cover/${i.id}`
+  // A whole series: its show poster (TVmaze), else one of its parts' covers
+  if (i.series) {
+    const known = art.cachedPoster('series', i.series.key)
+    if (known) return known
+    return known === '' ? i.poster || '' : `/poster/series/${encodeURIComponent(i.series.key)}?name=${encodeURIComponent(i.series.name)}${i.poster ? '&fb=' + encodeURIComponent(i.poster) : ''}`
+  }
   const found = art.get(i.id)?.poster
-  if (found && (!i.poster || (i.type === 'video' && /^ia-/.test(i.src || '')))) return found
+  const frameOnly = i.type === 'video' && /^ia-/.test(i.src || '') // the Archive's picture is a frame from the film
+  if (found && (!i.poster || frameOnly)) return found
+  // No poster yet, or only a frame: the real poster for the IMDb match, looked up when first shown
+  if (!found && (!i.poster || frameOnly)) {
+    const r = ratingFor(i)
+    if (r) {
+      const known = art.cachedPoster('title', r.id)
+      if (known) return known
+      if (known === undefined) return `/poster/title/${r.id}?${/series|mini/i.test(r.type) ? 'tv=1&' : ''}${i.poster ? 'fb=' + encodeURIComponent(i.poster) : ''}`
+    }
+  }
   return i.poster || found || ''
 }
 const backdropUrl = i => art.get(i.id)?.backdrop || coverUrl(i)
@@ -2574,7 +2590,7 @@ async function fetchSource (src, q, key, ttl) {
 
 const asItem = r => ({ id: remoteId(r.src, r.rid), src: r.src, title: r.title, type: r.type, poster: r.poster, year: String(r.sub || '').match(/\b(1[89]|20)\d\d\b/)?.[0], ...(r.adult ? { adult: true } : {}) })
 const showLink = r => seriesHref(r.show.name)
-const discoverCard = (r, square) => card(asItem(r), { sub: r.sub, square, href: r.show ? showLink(r) : undefined })
+const discoverCard = (r, square) => card(r.show ? { ...asItem(r), series: { key: seriesKey(r.show.name), name: r.show.name } } : asItem(r), { sub: r.sub, square, href: r.show ? showLink(r) : undefined })
 // A show's episodes are often separate uploads: fold them into one card that opens the show
 const folded = (s, results) => s.type === 'video' ? groupShows(results) : results
 const rateable = s => s.type === 'video' && !NO_IMDB.has(s.key)
@@ -2677,7 +2693,8 @@ function foldSeries (items) {
     if (placed.has(s.key)) continue
     placed.add(s.key)
     const lead = g.list.find(coverUrl) || g.list[0]
-    out.push({ id: 'series:' + s.key, title: g.name, type: 'video', poster: coverUrl(lead), added: lead.added, series: { key: s.key, name: g.name, count: g.list.length } })
+    const leadCover = coverUrl(lead)
+    out.push({ id: 'series:' + s.key, title: g.name, type: 'video', poster: leadCover.startsWith('/poster/') ? '' : leadCover, added: lead.added, series: { key: s.key, name: g.name, count: g.list.length } })
   }
   return out
 }
@@ -2805,13 +2822,27 @@ app.get('/series/:key', async (req, res) => {
   const next = ordered.find(e => e.pct > 0 && e.pct < 0.95) || ordered.find(e => e.pct < 0.95) || ordered[0] || loose[0]
   const lead = lib.find(coverUrl) || lib[0]
   const onlineLead = online.find(r => r.poster)
-  const hero = lead && (coverUrl(lead) || !onlineLead) ? { ...lead, title: name } : { ...asItem({ ...(onlineLead || online[0]), rid: 'series:' + k }), title: name }
+  const heroBase = lead && (coverUrl(lead) || !onlineLead) ? { ...lead, title: name } : { ...asItem({ ...(onlineLead || online[0]), rid: 'series:' + k }), title: name }
+  const leadPic = coverUrl(heroBase)
+  const hero = { ...heroBase, poster: leadPic.startsWith('/poster/') ? '' : leadPic, coverFile: undefined, series: { key: k, name } }
   const srcNames = [...new Set(online.map(r => SOURCE[r.src]?.name).filter(Boolean))]
   const facts = [nums.length > 1 ? `<b>${nums.length} seasons</b>` : '', `${total} episode${total === 1 ? '' : 's'}`,
     lib.length ? 'in your library' : '', srcNames.length ? `${lib.length ? '+ ' : ''}free on ${esc(srcNames.join(', '))}` : ''].filter(Boolean)
   res.send(page(name, itemHero(hero, [`<p class="series-facts">${facts.join(' · ')}</p>
     <div class="btns" style="margin-top:18px">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${next.pct > 0 && next.pct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}</div>${wait}`, '']) +
     `<div class="detail-list" id="eps"><h2>Episodes</h2>${tabs}${note}<ol class="eps">${listHtml}</ol></div>`, { nav: 'discover' }))
+})
+// Posters looked up when first shown (see artwork.js): sends the browser on to the picture,
+// or to the fallback (fb) when there's none, or a 404 so the page draws its coloured title card
+app.get('/poster/:kind/:ref', async (req, res) => {
+  const kind = req.params.kind === 'series' ? 'series' : 'title'
+  const ref = String(req.params.ref || '').slice(0, 200)
+  if (kind === 'title' && !/^tt\d{5,10}$/.test(ref)) return res.sendStatus(404)
+  const fb = /^(https:\/\/|\/(art|cover)\/)/.test(String(req.query.fb || '')) ? String(req.query.fb) : '' // never another site's http: or javascript:
+  const url = await art.posterFor(kind, ref, { name: String(req.query.name || '').slice(0, 200), tv: req.query.tv === '1' }).catch(() => '')
+  const to = url || fb
+  res.set('cache-control', url ? 'public, max-age=86400' : 'public, max-age=3600')
+  return to ? res.redirect(302, to) : res.sendStatus(404)
 })
 // Old links
 app.get('/show/:src/:name', (req, res) => res.redirect(seriesHref(String(req.params.name || ''))))
@@ -3425,7 +3456,7 @@ art.init(DATA, async id => {
     if (imdb.status().state === 'loading' || imdb.status().state === 'building') return { wait: true }
     const r = ratingFor(item)
     const video = firstOf('video')
-    if (r) return { kind: 'film', imdb: r.id, frameInput: video && !item.coverFile ? path.join(item.dir, video) : null }
+    if (r) return { kind: 'film', imdb: r.id, tv: /series|mini/i.test(r.type || ''), frameInput: video && !item.coverFile ? path.join(item.dir, video) : null }
     if (video && !item.coverFile) return { kind: 'frame', input: path.join(item.dir, video) }
     return null
   }

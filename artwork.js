@@ -1,5 +1,6 @@
 // Posters, backdrops, plots and credits for your library, saved locally in data/art.
-//  Movies & shows: TMDB if you add a free API key, otherwise Wikipedia + Wikidata (no key needed).
+//  Movies & shows: TMDB if you add a free API key, otherwise Wikipedia + Wikidata (no key needed);
+//                  TV shows' posters from TVmaze (no key needed).
 //                  Both use the IMDb match, so fixing a wrong match fixes the artwork too.
 //  Albums:         MusicBrainz + Cover Art Archive, using the files' artist/album tags.
 //  Books:          Open Library covers.
@@ -133,8 +134,10 @@ async function work () {
 async function lookup (d) {
   if (d.kind === 'film') {
     let r = settings.tmdbKey ? await fromTmdb(d).catch(() => null) : null
+    // TV shows: TVmaze has proper show posters (Wikipedia often has only a logo, or nothing)
+    if (!r?.poster && d.tv) { const u = await tvmazePoster({ imdb: d.imdb }).catch(() => ''); if (u) r = { ...r, poster: await saveImage(u).catch(() => ''), source: r?.source || 'TVmaze' } }
     let wikiError = null
-    if (!r?.poster) {
+    if (!r?.poster || !r?.description) {
       const w = await fromWikipedia(d).catch(e => { wikiError = e; return null })
       r = { ...w, ...r, poster: r?.poster || w?.poster, description: r?.description || w?.description, director: r?.director?.length ? r.director : w?.director, cast: r?.cast?.length ? r.cast : w?.cast }
     }
@@ -323,4 +326,82 @@ async function grabFrame (input) {
   if (best.score < 8) return ''
   await run(FFMPEG, ['-v', 'error', '-y', '-ss', String(best.at), '-i', input, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', path.join(ART, name)])
   return fs.existsSync(path.join(ART, name)) ? '/art/' + name : ''
+}
+
+// ------------------------------------------------------------------ posters on demand
+// Posters for anything on screen that has none (or only a random frame): free films and TV
+// online, whole series, and library titles still waiting for their turn in the queue above.
+// Looked up when a poster is first shown (GET /poster/…), then remembered, so it works on the
+// web version too, where nothing runs in the background. TV shows: TVmaze (free, no key).
+// Films: TMDB with your key, else the Wikipedia article's picture via Wikidata.
+const busy = new Map() // cache key -> promise
+let running = 0
+const waiting = []
+let pausedUntil = 0 // a site said "slow down": skip lookups for a minute (not remembered as a miss)
+async function slot (fn) {
+  while (running >= 3) await new Promise(resolve => waiting.push(resolve))
+  running++
+  try { return await fn() } finally { running--; waiting.shift()?.() }
+}
+const pkey = (kind, ref) => (kind === 'series' ? 's:' : 'p:') + ref
+// undefined: not looked up yet; '': looked, nothing found; else the image URL
+export function cachedPoster (kind, ref) {
+  const m = meta[pkey(kind, ref)]
+  if (!m) return undefined
+  if (!m.poster && Date.now() - m.at > RETRY_AFTER) return undefined
+  return m.poster || ''
+}
+// kind 'title': ref is an IMDb id (tv = it's a series); kind 'series': ref is a key, name the show
+export function posterFor (kind, ref, { name = '', tv = false } = {}) {
+  const k = pkey(kind, ref)
+  const known = cachedPoster(kind, ref)
+  if (known !== undefined) return Promise.resolve(known)
+  if (Date.now() < pausedUntil) return Promise.resolve('')
+  if (busy.has(k)) return busy.get(k)
+  const p = slot(async () => {
+    try {
+      let url = ''
+      let unsure = false // a site couldn't be reached: a miss isn't remembered
+      const soft = e => { if (e.message === '429') throw e; unsure = true; return '' }
+      if (settings.tmdbKey && kind === 'title') url = await tmdbPoster(ref).catch(soft)
+      if (!url && (tv || kind === 'series')) url = await tvmazePoster(kind === 'title' ? { imdb: ref } : { name }).catch(soft)
+      if (!url && kind === 'title') url = await wikiPoster(ref).catch(soft)
+      const poster = url ? await saveImage(url).catch(soft) : ''
+      if (!poster && unsure) return ''
+      meta[k] = { poster, at: Date.now() }
+      saveMeta()
+      return poster
+    } catch (e) {
+      if (e.message === '429') pausedUntil = Date.now() + 60_000
+      return '' // network trouble: not remembered, tried again next time
+    }
+  }).finally(() => busy.delete(k))
+  busy.set(k, p)
+  return p
+}
+async function tmdbPoster (tt) {
+  const f = await tmdb(`/find/${tt}?external_source=imdb_id`)
+  const hit = f.movie_results?.[0] || f.tv_results?.[0]
+  return hit?.poster_path ? 'https://image.tmdb.org/t/p/w500' + hit.poster_path : ''
+}
+const nameKey = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the /, '')
+async function tvmazePoster ({ imdb, name }) {
+  const url = imdb ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdb)}` : `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(name)}`
+  const res = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(10_000) })
+  if (res.status === 404) return ''
+  if (!res.ok) throw new Error(String(res.status))
+  const show = await res.json()
+  if (name && nameKey(show.name) !== nameKey(name)) return '' // a different show with a similar name
+  return show.image?.original || show.image?.medium || ''
+}
+async function wikiPoster (tt) {
+  const id = String(tt).replace(/[^a-z0-9]/g, '')
+  const s = await getJson(`https://www.wikidata.org/w/api.php?action=query&format=json&list=search&srlimit=1&srsearch=${encodeURIComponent('haswbstatement:P345=' + id)}`)
+  const q = s.query?.search?.[0]?.title
+  if (!q) return ''
+  const e = await getJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=sitelinks&sitefilter=enwiki&ids=${q}`)
+  const title = e.entities?.[q]?.sitelinks?.enwiki?.title
+  if (!title) return ''
+  const r = await getJson('https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=500&pilicense=any&titles=' + encodeURIComponent(title))
+  return Object.values(r.query?.pages || {})[0]?.thumbnail?.source || ''
 }
