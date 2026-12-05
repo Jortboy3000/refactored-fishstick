@@ -94,3 +94,43 @@ export function showEpisodes (results, name) {
   })
   return withEp.sort((a, b) => (a.season ?? 999) - (b.season ?? 999) || (a.episode ?? 1e6) - (b.episode ?? 1e6) || a.i - b.i)
 }
+
+// ------------------------------------------------------------------ series across downloads and sources
+// Which series a title belongs to, and which season(s) or episode it holds:
+//   "Friends.S01E05.720p" -> { name: 'Friends', season: 1, episode: 5 }
+//   "Fargo.S01-S04.COMPLETE" -> { name: 'Fargo', seasons: [1,2,3,4] }
+//   "Breaking Bad Season 2" / "The.Expanse.S02.1080p" -> { name, season: 2 }
+//   "Bonanza - The Trail Gang" -> { name: 'Bonanza' }
+//   "The Office Complete Series" -> { name: 'The Office', complete: true }
+// key is the same for every way of writing the name ("The Office (US)" and "the.office.us").
+const SERIES_PATTERNS = [
+  [/^(.+?)[\s._-]+s(\d{1,2})[\s._-]?e(\d{1,3})(?![0-9])/i, m => ({ season: +m[2], episode: +m[3] })],
+  [/^(.+?)[\s._-]+(\d{1,2})x(\d{2,3})(?![0-9])/i, m => ({ season: +m[2], episode: +m[3] })],
+  [/^(.+?)[\s._-]+s(\d{1,2})[\s._-]*(?:-|to)[\s._-]*s?(\d{1,2})(?![0-9e])/i, m => ({ seasons: range(+m[2], +m[3]) })],
+  [/^(.+?)[\s._-]+(?:season|series)s?[\s._-]*(\d{1,2})[\s._-]*(?:-|to|&)[\s._-]*(\d{1,2})(?![0-9])/i, m => ({ seasons: range(+m[2], +m[3]) })],
+  [/^(.+?)[\s._-]+s(\d{1,2})(?![0-9e])/i, m => ({ season: +m[2] })],
+  [/^(.+?)[\s._,:–—-]+(?:season|series)[\s._-]*(\d{1,2})(?![0-9])/i, m => ({ season: +m[2] })],
+  [/^(.+?)[\s._-]+(?:the[\s._-]+)?complete[\s._-]+(?:series|collection|seasons?)\b/i, () => ({ complete: true })]
+]
+const range = (a, b) => b >= a && b - a < 40 ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]
+const cleanName = s => s.replace(/[._]+/g, ' ').split(/\s+[-–—]\s+/)[0].replace(/[([]\s*(19|20)\d{2}\s*[)\]]/g, ' ').replace(/\b(19|20)\d{2}\s*$/, ' ')
+  .replace(/\s+/g, ' ').replace(/[\s\-–—:,]+$/, '').trim()
+
+export function seriesOf (title) {
+  const t = String(title || '').trim()
+  for (const [re, f] of SERIES_PATTERNS) {
+    const m = re.exec(t)
+    if (!m) continue
+    const name = cleanName(m[1])
+    const k = key(name.replace(/\(.*?\)/g, ' ')) || key(name)
+    if (k.length >= 2 && !NOT_A_SHOW.test(k)) return { name: name.replace(/\s*\((?:19|20)\d{2}\)\s*$/, ''), key: k, ...f(m) }
+  }
+  const name = showName(t) // "Show - Episode", "Show #31"
+  if (name) {
+    const ep = /#\s?(\d{1,4})\b/.exec(t)
+    return { name, key: key(name.replace(/\(.*?\)/g, ' ')) || key(name), ...(ep ? { episode: +ep[1] } : {}) }
+  }
+  return null
+}
+// The key a show name gives, the same way seriesOf makes it
+export const seriesKey = name => key(String(name || '').replace(/\(.*?\)/g, ' ')) || key(name)
