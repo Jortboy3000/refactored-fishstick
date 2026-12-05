@@ -1,10 +1,17 @@
 // Series page: "Fill the gaps" looks for each missing episode on every free source, two at a time,
 // and puts what it finds straight into the list.
 (function () {
+  // "Episodes 5–18 not found yet": show them
+  var openRun = function (li) {
+    for (var n = li.nextElementSibling; n && n.classList.contains('missing'); n = n.nextElementSibling) n.hidden = false
+    li.remove()
+  }
+  document.addEventListener('click', function (e) { var b = e.target.closest('.gap-open'); if (b) openRun(b.closest('li')) })
   var btn = document.querySelector('.fill-gaps')
   if (!btn) return
   var token = (document.querySelector('meta[name=csrf]') || {}).content
   btn.addEventListener('click', function () {
+    ;[].slice.call(document.querySelectorAll('.eps li.gap-run')).forEach(openRun)
     var rows = [].slice.call(document.querySelectorAll('.eps li.missing'))
     if (!rows.length) return
     btn.disabled = true

@@ -335,3 +335,21 @@ document.querySelectorAll('[data-dl]').forEach(function (el) {
     }).catch(function () {})
   }, 2000)
 })
+
+// A poster that doesn't load (or is the source's blank stand-in) becomes the coloured title card
+;(function () {
+  function hue (s) { var h = 7; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360 }
+  function swap (img) {
+    var art = img.closest('.art, .detail-art, .hero-poster-wrap')
+    if (!art || img.dataset.swapped) return
+    img.dataset.swapped = '1'
+    var card = img.closest('.card'), title = card ? (card.querySelector('.card-title') || {}).textContent : (document.querySelector('h1') || {}).textContent
+    var ph = document.createElement('div'); ph.className = 'ph'; ph.style.setProperty('--h', hue(title || ''))
+    var sp = document.createElement('span'); sp.textContent = title || ''; ph.appendChild(sp)
+    img.replaceWith(ph)
+  }
+  document.addEventListener('error', function (e) { if (e.target.tagName === 'IMG') swap(e.target) }, true)
+  document.addEventListener('load', function (e) { var t = e.target; if (t.tagName === 'IMG' && t.naturalWidth && t.naturalWidth < 60) swap(t) }, true)
+  // ones that failed before this script ran
+  document.querySelectorAll('.art img, .detail-art img').forEach(function (img) { if (img.complete && (!img.naturalWidth || img.naturalWidth < 60)) swap(img) })
+})()

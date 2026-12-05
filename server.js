@@ -763,9 +763,21 @@ ${CLOUD ? '' : `<a class="icon-btn${nav === 'add' ? ' on' : ''}" href="/add" tit
 <a class="icon-btn${nav === 'status' ? ' on' : ''}" href="/status" title="Status">${ICON.pulse}<span>Status</span></a>
 ${(p => `<a class="who-btn" href="/profiles" title="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}" aria-label="${profiles.length > 1 ? `Watching as ${esc(p.name)}. Switch person` : 'People'}">${avatar(p)}</a>`)(meProfile())}
 </header>`}
-<main>${body}</main><script src="/static/tv.js"></script><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
+<main>${body}</main>${bare || kidsMode() ? '' : tabbar(nav)}<script src="/static/tv.js"></script><script src="/static/app.js"></script>${scripts.map(s => `<script src="${s}"></script>`).join('')}</body></html>`
 
 // A child's bar: just their things, search, and their face (switching person asks a grown-up)
+// Phones: the main places along the bottom, like an app; everything else under More
+const TABS = [['home', '/', 'Home', 'home'], ['video', '/?type=video', 'Films & TV', 'film'], ['discover', '/discover', 'Discover', 'search'], ['list', '/list', 'My List', 'bookmark'], ['more', '/more', 'More', 'more']]
+const TAB_ICON = {
+  home: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v8.5a.5.5 0 0 1-.5.5H15v-6H9v6H4.5a.5.5 0 0 1-.5-.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  film: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="m10 9.5 5 2.5-5 2.5z" fill="currentColor"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
+}
+const MORE_NAV = new Set(['audio', 'book', 'collections', 'add', 'phone', 'status', 'more', 'settings'])
+const tabbar = nav => `<nav class="tabbar" aria-label="Main">${TABS.map(([k, h, l, ic]) => {
+  const on = nav === k || (k === 'more' && MORE_NAV.has(nav))
+  return `<a href="${h}"${on ? ' class="on" aria-current="page"' : ''}>${TAB_ICON[ic] || ICON[ic]}<span>${l}</span></a>`
+}).join('')}</nav>`
 const kidsTopbar = nav => `<header class="topbar"><button type="button" class="app-back" aria-label="Back" hidden>${ICON.back}</button><a class="brand" href="/"><b>▶</b> Stream <span class="kids-tag">Kids</span></a>
 <nav class="links">${[['home', '/', 'Home'], ['list', '/list', 'My List'], ['discover', '/discover', 'Find more']].map(([k, h, l]) => `<a href="${h}"${nav === k ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>
 <form class="find" action="/search" method="get" role="search">${ICON.search}<input name="q" placeholder="Search" aria-label="Search" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false"><div id="suggest" class="suggest" role="listbox" hidden></div></form>
@@ -1239,9 +1251,16 @@ app.get('/', (req, res) => {
     ${row('Books', byType('book'), '/?type=book')}
     ${row('Not opened yet', pending, null, () => ({ sub: 'Type is detected when opened' }))}
     ${row('Other', byType('other'), '/?type=other')}
-    ${(t => t ? `<p class="home-stats"><a href="/stats">${avatar(meProfile())} ${fmtDur(t)} watched in the last 30 days · <b>See your stats →</b></a></p>` : `<p class="home-stats"><a href="/stats">See your stats →</a></p>`)(watchLog.summary(meProfile().id, 'month').total)}</div>`, { nav: 'home', cls: 'has-hero' }))
+    ${(t => t ? `<p class="home-stats"><a href="/stats">${avatar(meProfile())}<span>${fmtDur(t)} watched this month</span><b>Your stats →</b></a></p>` : `<p class="home-stats"><a href="/stats">See your stats →</a></p>`)(watchLog.summary(meProfile().id, 'month').total)}</div>`, { nav: 'home', cls: 'has-hero' }))
 })
 
+app.get('/more', (req, res) => {
+  const link = (h, l, sub, ic) => `<a class="more-row" href="${h}"><span class="more-ic">${ic}</span><span><b>${l}</b>${sub ? `<span class="muted small">${sub}</span>` : ''}</span><span class="muted">›</span></a>`
+  res.send(page('More', `<div class="narrow-page more-page"><h1>More</h1>
+    <div class="more-list">${link('/?type=audio', 'Music', 'Albums and songs in your library', '♪')}${link('/?type=book', 'Books', 'Books and audiobooks', '📖')}${link('/collections', 'Collections', 'Your own groups of titles', '▦')}</div>
+    <div class="more-list">${link('/profiles', 'People', `Watching as ${esc(meProfile().name)}`, avatar(meProfile()))}${link('/stats', 'Stats', 'What everyone watches', '▤')}${link('/settings', 'Settings', 'TV mode, posters, subtitles, IMDb', '⚙')}</div>
+    <div class="more-list">${CLOUD ? '' : link('/add', 'Add', 'Folders, uploads and torrents', '+') + link('/phone', 'Phone', 'Use Stream on your phone or away from home', '▯')}${link('/status', 'Status', 'What’s running right now', '∿')}</div></div>`, { nav: 'more' }))
+})
 // ------------------------------------------------------------------ adding
 app.get('/add', (req, res) => {
   // One task at a time. On this computer, folders come first; on a phone, uploading does.
@@ -1300,7 +1319,7 @@ app.post('/add', withUpload(torrentUpload.single('torrent')), checkCsrf, (req, r
     return res.status(400).send(errorPage('Give a magnet link, a .torrent URL, or upload a .torrent file.', '/add?tab=torrent'))
   }
   const item = addItem({ origin: 'torrent', source, title: req.body.title || magnetName(source), type: req.body.type, poster: req.body.poster, description: req.body.description })
-  res.redirect(`/item/${item.id}`)
+  res.redirect(`/item/${item.id}?manage=1`)
 })
 
 app.post('/bulk', checkCsrf, (req, res) => {
@@ -1374,7 +1393,7 @@ app.post('/upload', withUpload(uploadStore.array('files')), checkCsrf, (req, res
   const cover = files.find(f => COVER_RE.test(f)) || files.find(f => kind(f) === 'image') || ''
   const title = req.body.title || (files.length === 1 ? path.basename(files[0], path.extname(files[0])) : 'Upload ' + new Date().toLocaleDateString())
   const item = addItem({ id: req.uploadId, origin: 'upload', dir, files, coverFile: cover, title, type })
-  res.redirect(`/item/${item.id}`)
+  res.redirect(`/item/${item.id}?manage=1`)
 })
 
 // ------------------------------------------------------------------ viewing
@@ -1468,6 +1487,10 @@ app.get('/item/:id', async (req, res) => {
   if (!item) return
   const faster = fasterVersion(item, req)
   if (faster) return res.redirect(`/item/${faster.id}`)
+  // A season or episode of a series opens the series page (one place for every season);
+  // ?manage=1 is this copy's own page, for subtitles, removing it and so on
+  const sm = req.query.manage ? null : memberOf(item)
+  if (sm && knownPaths(item) && (sm.season != null || sm.episode != null || sm.seasons || sm.complete)) return res.redirect(seriesHref(sm.name, sm.key) + (sm.season != null ? `&season=${sm.season}#eps` : ''))
   const isTorrent = item.origin === 'torrent'
   const versions = versionsOf(item)
   if (isTorrent) checkHealth(versions.length ? versions : [item]).catch(() => {})
@@ -1548,7 +1571,7 @@ app.get('/item/:id', async (req, res) => {
   const want = String(req.query.season ?? (markedRow ? seasonOf(markedRow) : groups[0]))
   const season = groups.find(g => String(g) === want) ?? groups[0]
   const shown = groups.length ? rows.filter(r => seasonOf(r) === season) : rows
-  const seasonTabs = groups.length ? `<nav class="season-tabs" aria-label="Seasons">${groups.map(g => `<a href="/item/${item.id}?season=${g}#eps"${g === season ? ' class="on" aria-current="true"' : ''}>${g === 'x' ? 'Extras' : `Season ${g}`} <span class="count">${rows.filter(r => seasonOf(r) === g).length}</span></a>`).join('')}</nav>` : ''
+  const seasonTabs = groups.length ? `<nav class="season-tabs" aria-label="Seasons">${groups.map(g => `<a href="/item/${item.id}?${req.query.manage ? "manage=1&" : ""}season=${g}#eps"${g === season ? ' class="on" aria-current="true"' : ''}>${g === 'x' ? 'Extras' : `Season ${g}`} <span class="count">${rows.filter(r => seasonOf(r) === g).length}</span></a>`).join('')}</nav>` : ''
 
   const list = shown.map(({ f, idx, k }, n) => {
     const fp = prog?.files?.[idx]
@@ -1642,16 +1665,16 @@ async function downloadItem (item, only) {
 }
 const dlJson = st => st ? { state: st.state, pct: st.total ? Math.min(1, st.got / st.total) : 0, got: st.got, done: st.done, files: st.files, libId: st.libId, error: st.error || '' } : null
 app.post('/item/:id/download', checkCsrf, async (req, res) => {
-  if (CLOUD) return res.redirect(`/item/${req.params.id}`)
+  if (CLOUD) return res.redirect(`/item/${req.params.id}?manage=1`)
   const item = await loadItem(req, res)
   if (!item) return
-  if (item.origin !== 'remote') return res.redirect(`/item/${item.id}`)
+  if (item.origin !== 'remote') return res.redirect(`/item/${item.id}?manage=1`)
   const have = downloadedAs(item.id)
   if (have) return res.redirect(`/item/${have}`)
   if (downloads.get(item.id)?.state !== 'downloading') {
     try { await downloadItem(item, req.body.idx != null && req.body.idx !== '' ? Number(req.body.idx) : null) } catch (e) { return res.status(400).send(errorPage(e.message, `/item/${item.id}`)) }
   }
-  res.redirect(`/item/${item.id}`)
+  res.redirect(`/item/${item.id}?manage=1`)
 })
 app.post('/item/:id/download/cancel', checkCsrf, (req, res) => {
   const st = downloads.get(req.params.id)
@@ -1980,7 +2003,7 @@ app.post('/collections/toggle', checkCsrf, async (req, res) => {
   if (!c || !item) return res.redirect(item ? `/item/${item.id}` : '/collections')
   if (collections.has(c, item.id)) collections.take(c, item.id)
   else collections.add(c, item)
-  res.redirect(`/item/${item.id}?coll=${encodeURIComponent(c.id)}`)
+  res.redirect(`/item/${item.id}?manage=1&coll=${encodeURIComponent(c.id)}`)
 })
 
 const collOr404 = (req, res) => { const c = collections.get(req.params.id); if (!c) res.redirect('/collections'); return c }
@@ -2643,7 +2666,7 @@ app.post('/item/:id/subs', checkCsrf, async (req, res) => {
   const item = await loadItem(req, res)
   if (!item) return
   subs.enqueue(item.id, item.title, subsOpts(req.body))
-  res.redirect(`/item/${item.id}#subtitles`)
+  res.redirect(`/item/${item.id}?manage=1#subtitles`)
 })
 app.post('/subs/all', checkCsrf, (req, res) => {
   const opts = subsOpts(req.body)
@@ -2765,13 +2788,13 @@ app.post('/item/:id/save', checkCsrf, async (req, res) => {
   const item = await loadItem(req, res)
   if (!item) return
   if (!inLibrary(item.id)) { catalog.unshift({ ...item, added: Date.now() }); save() }
-  res.redirect(`/item/${item.id}`)
+  res.redirect(`/item/${item.id}?manage=1`)
 })
 
 app.post('/item/:id/imdb', checkCsrf, (req, res) => {
   if (!find(req.params.id)) return res.status(404).send(page('Not found', '<p class="empty">That item is gone.</p>'))
   try { imdb.setOverride(req.params.id, req.body.imdb); art.forget(req.params.id) } catch (e) { return res.status(400).send(page('IMDb', `<div class="narrow-page"><p class="error">${esc(e.message)}</p><a class="btn" href="/item/${req.params.id}">Back</a></div>`)) }
-  res.redirect(`/item/${req.params.id}`)
+  res.redirect(`/item/${req.params.id}?manage=1`)
 })
 
 app.post('/imdb/refresh', checkCsrf, (req, res) => { imdb.refresh(); res.redirect('/status') })
@@ -3084,10 +3107,21 @@ app.get('/series/:key', async (req, res) => {
     for (let n = 1, i = 0; i < eps.length || n <= max; n++) {
       if (m.has(n)) { items.push(row(m.get(n))); i++ } else if (n <= max) {
         const gn = guideName(d, cur, n)
-        items.push(`<li class="missing" data-season="${cur}" data-ep="${n}"><span class="num">${n}</span><span class="ep"><span class="ep-title">${esc(gn || `Episode ${n}`)}</span><span class="muted small find-state">Not found yet</span></span><a class="find" href="/discover?q=${encodeURIComponent(`${name} ${gn || (cur ? `S${String(cur).padStart(2, '0')}E${String(n).padStart(2, '0')}` : n)}`)}">Search</a></li>`)
+        items.push(`<li class="missing" data-season="${cur}" data-ep="${n}"><span class="num">${n}</span><span class="ep"><span class="ep-title">${esc(gn || `Episode ${n}`)}</span><span class="muted small find-state">Not found yet</span></span><a class="ep-find" href="/discover?q=${encodeURIComponent(`${name} ${gn || (cur ? `S${String(cur).padStart(2, '0')}E${String(n).padStart(2, '0')}` : n)}`)}">Search</a></li>`)
       } else { items.push(...eps.slice(i).map(row)); break }
     }
-    listHtml = items.join('')
+    // three or more missing in a row fold into one line ("Episodes 5–18 not found yet")
+    const out = []
+    for (let i = 0; i < items.length;) {
+      let j = i
+      while (j < items.length && items[j].startsWith('<li class="missing"')) j++
+      if (j - i >= 3) {
+        const a = /data-ep="(\d+)"/.exec(items[i])[1], b = /data-ep="(\d+)"/.exec(items[j - 1])[1]
+        out.push(`<li class="gap-run"><button type="button" class="gap-open" aria-expanded="false"><span class="num">…</span><span class="ep"><span class="ep-title">Episodes ${a}–${b}</span><span class="muted small">${j - i} not found yet · show them</span></span></button></li>`, ...items.slice(i, j).map(x => x.replace('<li class="missing"', '<li class="missing" hidden')))
+        i = j
+      } else if (j > i) { out.push(...items.slice(i, j)); i = j } else out.push(items[i++])
+    }
+    listHtml = out.join('')
     note = max ? `<p class="muted small series-note">${eps.length} of ${max} episodes found${missing.length ? ` · missing ${missing.length > 8 ? missing.slice(0, 8).join(', ') + '…' : missing.join(', ')}` : ' · complete'}</p>` : ''
   }
   const fill = missingCount ? `<button type="button" class="btn small fill-gaps" data-key="${esc(k)}" data-name="${esc(name)}" title="Search every free source for the missing episodes">${ICON.search} Fill the gaps</button>` : ''
@@ -3106,12 +3140,13 @@ app.get('/series/:key', async (req, res) => {
   const nextPct = next ? epPct(next) : 0
   const following = !!followOf(k)
   const listed = onList('series:' + k)
-  res.send(page(name, itemHero(hero, [`<p class="series-facts">${facts.join(' · ')}</p>
-    <div class="btns" style="margin-top:18px">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${nextPct > 0 && nextPct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}
+  res.send(page(name, itemHero(hero, [`<p class="series-facts">${facts.join(' · ')}</p>`, `
+    <div class="btns">${next ? `<a class="btn primary" href="${esc(next.href)}">${ICON.play} ${nextPct > 0 && nextPct < 0.95 ? 'Resume' : 'Play'}${next.episode != null ? ` ${next.season ? `S${next.season} ` : ''}E${next.episode}` : ''}</a>` : ''}
     <form method="post" action="/series/${encodeURIComponent(k)}/follow" class="inline">${csrfField}<input type="hidden" name="name" value="${esc(name)}"><input type="hidden" name="on" value="${following ? '0' : '1'}">
       <button class="btn follow-btn${following ? ' on' : ''}" aria-pressed="${following}" title="${following ? 'Stop following' : 'Its next episode on Home, and new ones when they turn up'}">${following ? '✓ Following' : `${ICON.plus} Follow`}</button></form>
     <button type="button" class="btn wl-big${listed ? ' on' : ''}" data-wl="series:${esc(k)}" data-snap="${esc(JSON.stringify({ title: name, type: 'video', poster: hero.poster || '' }))}" aria-pressed="${listed}">${listed ? ICON.bookmarked + ' On My List' : ICON.bookmark + ' My List'}</button></div>${wait}`, '']) +
-    `<div class="detail-list" id="eps"><div class="eps-head"><h2>Episodes</h2>${fill}</div>${tabs}${note}<ol class="eps">${listHtml}</ol></div>`, { nav: 'discover', scripts: ['/static/series.js'] }))
+    `<div class="detail-list" id="eps"><div class="eps-head"><h2>Episodes</h2>${fill}</div>${tabs}${note}<ol class="eps">${listHtml}</ol>
+    ${lib.length && !kidsMode() ? `<details class="copies"><summary>Your copies <span class="muted small">${lib.length} in your library · subtitles, removing</span></summary><ul>${lib.map(i => `<li><a class="link" href="/item/${i.id}?manage=1">${esc(i.title)}</a> <span class="muted small">${esc(originName(i))}</span></li>`).join('')}</ul></details>` : ''}</div>`, { nav: lib.length ? 'video' : 'discover', scripts: ['/static/series.js'] }))
 })
 // "Fill the gaps": look for one missing episode on every free video source, by its number
 // ("Bonanza S01E05", "season 1 episode 5") and by its name when TVmaze knows it.
@@ -3280,7 +3315,7 @@ app.post('/item/:id/kids', checkCsrf, inProfile, async (req, res) => {
     saveKidsMarks()
     for (const p of profiles) if (p.kids) recCache.delete(p.id)
   }
-  res.redirect(`/item/${encodeURIComponent(req.params.id)}`)
+  res.redirect(`/item/${encodeURIComponent(req.params.id)}?manage=1`)
 })
 
 // Mark a title in your library as adult (or not), when IMDb doesn't know it
@@ -3291,7 +3326,7 @@ app.post('/item/:id/adult', checkCsrf, inProfile, (req, res) => {
     else if (adultOk()) item.adult = false // only someone who can see adult titles can say one isn't
     save()
   }
-  res.redirect(`/item/${encodeURIComponent(req.params.id)}`)
+  res.redirect(`/item/${encodeURIComponent(req.params.id)}?manage=1`)
 })
 
 // ------------------------------------------------------------------ for you

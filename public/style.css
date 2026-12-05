@@ -807,8 +807,8 @@ body.kids .home-stats { display: none; }
 .eps li.missing { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,.05); }
 .eps li.missing .ep { flex: 1; min-width: 0; display: flex; flex-direction: column; opacity: .55; }
 .eps li.missing .num { opacity: .55; }
-.eps li.missing .find { font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); color: var(--text, #fff); }
-.eps li.missing .find:hover { background: var(--bg3); }
+.eps li.missing .ep-find { font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); color: var(--text, #fff); }
+.eps li.missing .ep-find:hover { background: var(--bg3); }
 .series-note { margin: 4px 0 10px; }
 .series-link { margin: -4px 0 12px; }
 .series-facts { margin-top: 10px; color: #cfcfd8; font-size: .95rem; }
@@ -850,3 +850,47 @@ html.tv .player-bar { opacity: 1 !important; }
 .party-link { display: flex; gap: 8px; margin: 10px 0; }
 .party-link input { flex: 1; min-width: 0; font-size: 13px; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.35); color: #fff; }
 #party-btn.on { color: #17c964; }
+.eps li.gap-run { border-bottom: 1px solid rgba(255,255,255,.05); }
+.gap-open { display: flex; align-items: center; gap: 16px; width: 100%; padding: 12px 14px; background: none; border-radius: 0; font-weight: 400; text-align: left; justify-content: flex-start; color: inherit; }
+.gap-open:hover { background: rgba(255,255,255,.04); }
+.gap-open .ep { display: flex; flex-direction: column; opacity: .6; }
+.gap-open .ep-title { font-weight: 600; }
+.gap-open .num { opacity: .5; }
+
+/* Phones: posters aren't covered by buttons. Saved ones keep a small mark; × stays, small and quiet. */
+@media (hover: none) {
+  .wl-btn { opacity: 0; pointer-events: none; }
+  .wl-btn.on { opacity: 1; pointer-events: auto; width: 24px; height: 24px; top: 6px; left: 6px; }
+  .wl-btn.on svg { width: 12px; height: 12px; }
+  .drop-btn { width: 24px; height: 24px; top: 6px; right: 6px; opacity: .7; font-size: .9rem; }
+}
+@media (max-width: 760px) {
+  .hero .btns:has(.hero-drop) { grid-template-columns: 1fr 1fr 44px; }
+  .home-stats a { font-size: .85rem; flex-wrap: wrap; row-gap: 2px; border-radius: 16px; }
+}
+
+/* Phone tab bar */
+.tabbar { display: none; }
+@media (max-width: 760px) {
+  .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: rgba(11,11,15,.94); backdrop-filter: blur(14px); border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: .68rem; font-weight: 600; color: var(--muted); padding: 4px 0; }
+  .tabbar a.on { color: #fff; }
+  .tabbar svg { width: 22px; height: 22px; }
+  body:has(.tabbar) main { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
+  body:has(.tabbar) .topbar .links { display: none; }
+  body:has(.tabbar) #toast { bottom: calc(80px + env(safe-area-inset-bottom)); }
+}
+.more-page h1 { margin-bottom: 16px; }
+.more-list { background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin-bottom: 16px; }
+.more-row { display: grid; grid-template-columns: 36px 1fr auto; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.more-row:last-child { border-bottom: 0; }
+.more-row:hover { background: rgba(255,255,255,.04); }
+.more-row b { display: block; }
+.more-ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: rgba(255,255,255,.08); font-size: 1rem; }
+.more-ic .avatar { width: 32px; height: 32px; }
+.copies { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 14px; }
+.copies summary { cursor: pointer; font-weight: 600; }
+.copies ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+@media (max-width: 760px) { body:has(.tabbar) .topbar .icon-btn { display: none; } }
+.eps li[hidden] { display: none; }
+form button.follow-btn.on { color: #fff; background: rgba(255,255,255,.16); }
